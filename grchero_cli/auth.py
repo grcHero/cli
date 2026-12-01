@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -170,8 +171,30 @@ _AGENT_LABEL = re.compile(r"[A-Za-z0-9 ._/()+:-]{1,60}")
 _identity: dict[str, str] = {}
 
 
+@dataclass
+class RequestScope:
+    """One request to the hosted MCP server (`grchero mcp --http`): the caller's own connection.
+
+    While a scope is set, nothing reads the saved sign-in or the saved project, and the client
+    and agent names belong to this request only. ``rejected`` records that grcHero refused the
+    caller's token, so the server can answer 401 and the AI app can sign in again.
+    """
+
+    credentials: Credentials
+    client: str = ""
+    agent: str = ""
+    rejected: bool = False
+
+
+request_scope: ContextVar[RequestScope | None] = ContextVar("grchero_request_scope", default=None)
+
+
 def identify(client: str, agent: str) -> None:
     """Name another client of this package (the MCP server) and the app driving it."""
+    scope = request_scope.get()
+    if scope is not None:
+        scope.client, scope.agent = client, agent
+        return
     _identity.update(client=client, agent=agent)
 
 
@@ -182,10 +205,15 @@ def client_headers() -> dict[str, str]:
     never grant access. The agent comes from GRCHERO_AGENT, or is Claude Code when the CLI
     runs inside it (CLAUDECODE=1). Anything that is not a short printable name is left out.
     """
-    headers = {"X-Grchero-Client": _identity.get("client") or f"grchero/{__version__}"}
-    agent = _identity.get("agent") or os.getenv("GRCHERO_AGENT", "").strip()
-    if not agent and os.getenv("CLAUDECODE") == "1":
-        agent = "Claude Code"
+    scope = request_scope.get()
+    if scope is not None:
+        headers = {"X-Grchero-Client": scope.client or f"grchero/{__version__}"}
+        agent = scope.agent
+    else:
+        headers = {"X-Grchero-Client": _identity.get("client") or f"grchero/{__version__}"}
+        agent = _identity.get("agent") or os.getenv("GRCHERO_AGENT", "").strip()
+        if not agent and os.getenv("CLAUDECODE") == "1":
+            agent = "Claude Code"
     if _AGENT_LABEL.fullmatch(agent):
         headers["X-Grchero-Agent"] = agent
     return headers
@@ -320,6 +348,9 @@ def _request(
             raise ValueError
         return result  # type: ignore[return-value]
     except urllib.error.HTTPError as cause:
+        scope = request_scope.get()
+        if cause.code == 401 and token and scope is not None:
+            scope.rejected = True
         api_code = ""
         details: dict[str, Any] = {}
         try:
@@ -385,6 +416,9 @@ def _issuer_for(token: str) -> str:
 
 
 def load_credentials() -> Credentials:
+    scope = request_scope.get()
+    if scope is not None:
+        return scope.credentials
     environment_token = os.getenv("GRCHERO_API_TOKEN", "") or os.getenv("GRCHERO_ACCESS_TOKEN", "")
     if environment_token:
         organization_id = os.getenv("GRCHERO_ORGANIZATION_ID", "")

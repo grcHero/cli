@@ -199,6 +199,14 @@ def parser() -> argparse.ArgumentParser:
         "AI agents setting must allow MCP.",
     )
     mcp.add_argument("--read-only", action="store_true", help="Offer read tools only")
+    mcp.add_argument(
+        "--http",
+        action="store_true",
+        help="Serve over HTTP for grcHero's hosted connector: each request brings its own "
+        "connection token (needs GRCHERO_API_URL and GRCHERO_MCP_METADATA_URL)",
+    )
+    mcp.add_argument("--host", default="127.0.0.1", help="Address to listen on with --http")
+    mcp.add_argument("--port", type=int, default=8090, help="Port to listen on with --http")
     describe = commands.add_parser("help", help="List every command; --json for agents")
     describe.add_argument("--json", action="store_true", help="Print the catalog as JSON")
     catalog.install(commands, {"evidence": evidence_commands})
@@ -372,6 +380,16 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "help":
         return show_help(args)
     if args.command == "mcp":
+        if args.http:
+            from .mcp_http import serve_http
+
+            return serve_http(
+                args.host,
+                args.port,
+                os.getenv("GRCHERO_API_URL", ""),
+                os.getenv("GRCHERO_MCP_METADATA_URL", ""),
+                args.read_only,
+            )
         return serve_mcp(args.read_only)
     if args.command == "login":
         # Flags and GRCHERO_* variables win; a release build supplies the rest.

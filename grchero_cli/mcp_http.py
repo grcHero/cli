@@ -1,0 +1,177 @@
+"""`grchero mcp --http`: the hosted MCP server behind grcHero's connector (ADR 0022 in grcHero).
+
+It answers MCP over Streamable HTTP, statelessly: each `POST /mcp` carries one JSON-RPC message
+and the caller's own connection token, and gets one JSON answer. The tools are exactly the local
+server's; only where they get their sign-in changes. Every request runs in its own scope with the
+caller's token and workspace, never a saved sign-in or project, and the token goes only to the
+grcHero API this server was started with. Nothing is written to disk and no token is logged.
+
+Without a token, or when grcHero refuses it, the answer is 401 with the address of grcHero's
+protected resource metadata, so the AI app signs the person in (again). A request a browser
+sends from another site (an `Origin` header) is refused, as the MCP transport requires.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from uuid import UUID
+
+from .auth import Credentials, RequestScope, confirmation_mode, request_scope
+from .mcp import CLIENT, Server
+
+# The connection tokens grcHero issues: `grcm_` + the workspace id in hex + `_` + a secret.
+_TOKEN = re.compile(r"grcm_([0-9a-f]{32})_[A-Za-z0-9_-]{32,}")
+BODY_LIMIT = 1_048_576
+
+
+def _api_origin(value: str) -> str:
+    """The grcHero API on the server's own network, such as http://backend:8000."""
+    parsed = urllib.parse.urlsplit(value.rstrip("/"))
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SystemExit("GRCHERO_API_URL must be an origin such as http://backend:8000.")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def _metadata_url(value: str) -> str:
+    parsed = urllib.parse.urlsplit(value)
+    local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if parsed.scheme not in ({"http", "https"} if local else {"https"}) or not parsed.hostname:
+        raise SystemExit("GRCHERO_MCP_METADATA_URL must be an HTTPS address.")
+    return value
+
+
+def credentials_for(authorization: str, api_url: str) -> Credentials | None:
+    """The caller's connection, from its bearer token; None when there is none."""
+    scheme, _, token = authorization.partition(" ")
+    match = _TOKEN.fullmatch(token.strip()) if scheme.lower() == "bearer" else None
+    if match is None:
+        return None
+    organization = str(UUID(hex=match.group(1)))
+    return Credentials(
+        api_url=api_url,
+        issuer_url="",
+        client_id="connector",
+        audience="connector",
+        access_token=token.strip(),
+        expires_at=0,
+        organization_id=organization,
+        organization_name=organization,
+    )
+
+
+def make_handler(server: Server, api_url: str, metadata_url: str) -> type[BaseHTTPRequestHandler]:
+    challenge = f'Bearer resource_metadata="{metadata_url}"'
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "grcHero-MCP"
+        sys_version = ""
+
+        def log_message(self, format: str, *args: Any) -> None:
+            # Only the method, path and status: never headers, so never a token.
+            status = args[1] if len(args) > 1 else ""
+            sys.stderr.write(f"{self.command} {self.path.split('?', 1)[0]} {status}\n")
+
+        def _send(self, status: int, body: object | None, **headers: str) -> None:
+            raw = (
+                b"" if body is None else json.dumps(body, ensure_ascii=False, default=str).encode()
+            )
+            self.send_response(status)
+            if body is not None:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in headers.items():
+                self.send_header(name.replace("_", "-"), value)
+            self.end_headers()
+            if raw:
+                self.wfile.write(raw)
+
+        def _unauthorized(self) -> None:
+            self._send(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "invalid_token", "error_description": "Connect the agent again."},
+                WWW_Authenticate=challenge,
+            )
+
+        def do_GET(self) -> None:  # noqa: N802 - the http.server method name
+            if self.path == "/healthz":
+                return self._send(HTTPStatus.OK, {"status": "ok"})
+            if self.path.split("?", 1)[0] == "/mcp":
+                # No server-initiated stream is offered.
+                return self._send(HTTPStatus.METHOD_NOT_ALLOWED, None, Allow="POST")
+            return self._send(HTTPStatus.NOT_FOUND, None)
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            self._send(HTTPStatus.METHOD_NOT_ALLOWED, None, Allow="POST")
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path.split("?", 1)[0] != "/mcp":
+                return self._send(HTTPStatus.NOT_FOUND, None)
+            if self.headers.get("Origin"):
+                return self._send(HTTPStatus.FORBIDDEN, {"error": "origin_not_allowed"})
+            credentials = credentials_for(self.headers.get("Authorization", ""), api_url)
+            if credentials is None:
+                return self._unauthorized()
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = -1
+            if length < 0 or length > BODY_LIMIT:
+                return self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, None)
+            try:
+                message = json.loads(self.rfile.read(length) or b"null")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                parse_error = {"code": -32700, "message": "Parse error"}
+                return self._send(
+                    HTTPStatus.BAD_REQUEST, {"jsonrpc": "2.0", "id": None, "error": parse_error}
+                )
+            scope = RequestScope(credentials, client=CLIENT, agent="MCP app")
+            reset = request_scope.set(scope)
+            try:
+                response = server.handle(message)
+            finally:
+                request_scope.reset(reset)
+            if scope.rejected:
+                return self._unauthorized()
+            if response is None:
+                return self._send(HTTPStatus.ACCEPTED, None)
+            return self._send(HTTPStatus.OK, response)
+
+    return Handler
+
+
+def serve_http(
+    host: str, port: int, api_url: str, metadata_url: str, read_only: bool = False
+) -> int:
+    """Serve MCP over HTTP until stopped. Tool calls never wait for a browser confirmation."""
+    confirmation_mode.wait = False
+    confirmation_mode.preset = ""
+    handler = make_handler(Server(read_only), _api_origin(api_url), _metadata_url(metadata_url))
+    httpd = ThreadingHTTPServer((host, port), handler)
+    httpd.daemon_threads = True
+    print(
+        f"grcHero MCP server over HTTP on {host}:{port}"
+        f"{' (read only)' if read_only else ''}, calling {api_url}.",
+        file=sys.stderr,
+    )
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0

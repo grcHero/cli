@@ -281,6 +281,17 @@ only.
   Nothing is sent anywhere but your grcHero workspace, and a redirect is never followed.
 - **Protocol.** MCP 2026-07-28 (no handshake) and the earlier versions back to 2024-11-05.
 
+### Hosted connector
+
+`grchero mcp --http` is the same server over HTTP, as grcHero runs it behind its "Connect your
+AI agent" connector for chat apps such as claude.ai. People do not run it themselves: in the
+workspace they add the connector's address to their AI app and sign in. Each `POST /mcp`
+carries the person's own connection token and gets one JSON answer; the server keeps no session,
+never reads a saved sign-in or project, and sends the token only to the grcHero API it was
+started with (`GRCHERO_API_URL`). Without a token, or when grcHero refuses it, it answers 401
+with the protected resource metadata address (`GRCHERO_MCP_METADATA_URL`) so the app signs the
+person in again. Requests with a browser `Origin` are refused.
+
 ## Agents
 
 AI agents can run the CLI like a person. Every request to grcHero names the client

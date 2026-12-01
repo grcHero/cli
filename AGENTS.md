@@ -38,6 +38,11 @@ checked against the tool's schema before anything is sent; every result is marke
 data with `<` escaped, secret-looking fields are left out and the size limits stay. HTTP
 redirects are never followed (`auth._NoRedirect`), so the sign-in token goes only to the
 configured grcHero address.
+`grchero mcp --http` (`grchero_cli/mcp_http.py`) runs the same tools for grcHero's hosted
+connector: each request runs in its own `auth.RequestScope` with the caller's `grcm_` token and
+workspace, never the saved sign-in or project, keeps no session, refuses a browser `Origin`, and
+answers 401 with the resource metadata address when there is no token or grcHero refuses it.
+Never log a request's headers, and never let a tool see another request's scope.
 Keep help, rule documentation and existing-report reading available without login.
 Preserve bounded file reads, symlink exclusions, explicit source scope and
 non-overwriting report creation.

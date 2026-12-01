@@ -16,7 +16,14 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
-from .auth import Credentials, _request, _save, credential_path, load_credentials
+from .auth import (
+    Credentials,
+    _request,
+    _save,
+    credential_path,
+    load_credentials,
+    request_scope,
+)
 from .scope import CliError
 
 NO_PROJECT = "none"
@@ -192,7 +199,8 @@ def open_workspace(organization: str | None = None, project: str | None = None) 
     if project:
         found = find_project(credentials, project)
         return Workspace(credentials, str(found["id"]), str(found.get("name", "")))
-    saved = saved_project(credentials.organization_id)
+    # The hosted MCP server serves many people: it never reads a project saved on its disk.
+    saved = None if request_scope.get() is not None else saved_project(credentials.organization_id)
     if saved:
         return Workspace(credentials, saved["id"], saved["name"])
     return Workspace(credentials, None)
