@@ -40,6 +40,11 @@ class Api(BaseHTTPRequestHandler):
         )
         if STATE.get("refuse"):
             status, body = 401, {"error": {"code": "invalid_token", "message": "Not valid."}}
+        elif self.path.endswith("/organizations/current"):
+            organization = self.headers.get("X-Organization-ID")
+            status, body = 200, {"organization_id": organization, "name": "Acme"}
+        elif self.path.endswith("/organizations/current/agent-policy"):
+            status, body = 200, {"cli": "write", "mcp": "write"}
         else:
             status, body = 200, {"items": [{"id": "f1", "title": "No MFA"}], "next_cursor": None}
         raw = json.dumps(body).encode()
@@ -103,6 +108,12 @@ def bearer(value: str) -> dict[str, str]:
 
 
 FINDINGS = {"kind": "findings", "project": "none"}
+CHECK = "/api/v1/organizations/current"
+
+
+def tool_calls() -> list[dict]:
+    """What the tools asked grcHero, without the server's own token checks."""
+    return [seen for seen in SEEN if not seen["path"].startswith(CHECK)]
 
 
 def test_without_a_connection_the_app_is_sent_to_sign_in(mcp) -> None:
@@ -121,11 +132,11 @@ def test_each_request_uses_its_own_token_and_workspace(mcp, tmp_path: Path) -> N
         status, _, body = post(mcp, call(1, "list_records", FINDINGS), bearer(token(org)))
         assert status == 200 and body["result"]["isError"] is False
         assert "No MFA" in body["result"]["content"][0]["text"]
-    assert [seen["organization"] for seen in SEEN] == [
+    assert [seen["organization"] for seen in tool_calls()] == [
         str(UUID(hex=first)),
         str(UUID(hex=second)),
     ]
-    assert SEEN[0]["authorization"] == f"Bearer {token(first)}"
+    assert tool_calls()[0]["authorization"] == f"Bearer {token(first)}"
     assert all(seen["client"].startswith("grchero-mcp/") for seen in SEEN)
     # Nothing was written to this machine's saved sign-in.
     assert not (tmp_path / "credentials.json").exists()
@@ -176,3 +187,23 @@ def test_only_grchero_connection_tokens_are_accepted() -> None:
     assert credentials.organization_id == str(UUID(hex=org))
     for value in ("", "Basic x", f"Bearer grcm_{org}", f"Bearer grcm_{'Z' * 32}_{'s' * 43}"):
         assert credentials_for(value, "http://backend:8000") is None
+
+
+def test_every_request_checks_the_token_even_listing_tools(mcp) -> None:
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    STATE["refuse"] = True
+    status, headers, _ = post(mcp, listing, bearer(token()))
+    assert status == 401 and "resource_metadata" in headers["WWW-Authenticate"]
+    STATE.clear()
+    accepted = token()
+    for _ in range(3):
+        status, _, _ = post(mcp, listing, bearer(accepted))
+        assert status == 200
+    # Checked once, then trusted for a minute; the token itself is never kept.
+    assert [seen["path"] for seen in SEEN].count(CHECK) == 2
+
+
+def test_workspace_info_names_the_workspace(mcp) -> None:
+    status, _, body = post(mcp, call(1, "workspace_info", {}), bearer(token()))
+    assert status == 200
+    assert '"workspace": "Acme"' in body["result"]["content"][0]["text"]

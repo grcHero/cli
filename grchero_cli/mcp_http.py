@@ -7,27 +7,37 @@ caller's token and workspace, never a saved sign-in or project, and the token go
 grcHero API this server was started with. Nothing is written to disk and no token is logged.
 
 Without a token, or when grcHero refuses it, the answer is 401 with the address of grcHero's
-protected resource metadata, so the AI app signs the person in (again). A request a browser
+protected resource metadata, so the AI app signs the person in (again). Every request's token is
+checked with grcHero first, even one that needs no data (such as listing the tools); a token that
+passed is trusted for a minute, kept only as a digest in memory. A request a browser
 sends from another site (an `Origin` header) is refused, as the MCP transport requires.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
+import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from uuid import UUID
 
-from .auth import Credentials, RequestScope, confirmation_mode, request_scope
+from .auth import Credentials, OAuthRequestError, RequestScope, confirmation_mode, request_scope
 from .mcp import CLIENT, Server
+from .scope import CliError
+from .workspace import NO_PROJECT, open_workspace
 
 # The connection tokens grcHero issues: `grcm_` + the workspace id in hex + `_` + a secret.
 _TOKEN = re.compile(r"grcm_([0-9a-f]{32})_[A-Za-z0-9_-]{32,}")
 BODY_LIMIT = 1_048_576
+# How long a token grcHero accepted is trusted without asking again.
+VERIFIED_SECONDS = 60
+VERIFIED_LIMIT = 10_000
 
 
 def _api_origin(value: str) -> str:
@@ -75,6 +85,33 @@ def credentials_for(authorization: str, api_url: str) -> Credentials | None:
 
 def make_handler(server: Server, api_url: str, metadata_url: str) -> type[BaseHTTPRequestHandler]:
     challenge = f'Bearer resource_metadata="{metadata_url}"'
+    verified: dict[str, float] = {}
+    lock = threading.Lock()
+
+    def accepted(credentials: Credentials) -> bool | None:
+        """True when grcHero accepts the token, False when it refuses it, None when unreachable."""
+        key = hashlib.sha256(credentials.access_token.encode()).hexdigest()
+        now = time.monotonic()
+        with lock:
+            if now - verified.get(key, -VERIFIED_SECONDS) < VERIFIED_SECONDS:
+                return True
+        scope = RequestScope(credentials, client=CLIENT, agent="MCP app")
+        reset = request_scope.set(scope)
+        try:
+            open_workspace(None, NO_PROJECT).get("/organizations/current")
+        except OAuthRequestError:
+            if scope.rejected:
+                return False
+            # Refused for another reason (agents turned off, say): the tools say so themselves.
+        except CliError:
+            return None
+        finally:
+            request_scope.reset(reset)
+        with lock:
+            if len(verified) >= VERIFIED_LIMIT:
+                verified.clear()
+            verified[key] = now
+        return True
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "grcHero-MCP"
@@ -126,6 +163,11 @@ def make_handler(server: Server, api_url: str, metadata_url: str) -> type[BaseHT
             credentials = credentials_for(self.headers.get("Authorization", ""), api_url)
             if credentials is None:
                 return self._unauthorized()
+            check = accepted(credentials)
+            if check is False:
+                return self._unauthorized()
+            if check is None:
+                return self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "grchero_unreachable"})
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:

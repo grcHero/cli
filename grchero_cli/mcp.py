@@ -649,8 +649,11 @@ def propose_project_answers(args: dict[str, Any]) -> Any:
 def workspace_info(_args: dict[str, Any]) -> Any:
     ws = open_workspace(None, None)
     policy = ws.get("/organizations/current/agent-policy")
+    # The hosted server knows only the workspace's id; grcHero names it.
+    current = ws.get("/organizations/current")
+    name = current.get("name") if isinstance(current, dict) else None
     return {
-        "workspace": ws.credentials.organization_name,
+        "workspace": name or ws.credentials.organization_name,
         "ai_agents_may": {"read": "read only", "write": "read and write drafts"}.get(
             str(policy.get("mcp")), "do nothing"
         ),

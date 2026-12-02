@@ -199,6 +199,8 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 return respond(self, 200, {})
             if path == "/api/v1/organizations/current/agent-policy":
                 return respond(self, 200, {"cli": "write", "mcp": "write"})
+            if path == "/api/v1/organizations/current":
+                return respond(self, 200, {"name": "Acme"})
             if path == "/api/v1/document-templates":
                 template = {
                     "slug": "access-policy",
