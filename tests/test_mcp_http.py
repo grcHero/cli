@@ -46,6 +46,16 @@ class Api(BaseHTTPRequestHandler):
             status, body = 200, {"organization_id": organization, "name": "Acme"}
         elif self.path.endswith("/organizations/current/agent-policy"):
             status, body = 200, {"cli": "write", "mcp": "write"}
+        elif self.path.startswith("/api/v1/document-templates"):
+            guided = {"kind": "guided", "slug": "procedure", "document_type": "operating_procedure"}
+            status, body = 200, {"templates": [guided]}
+        elif self.path.startswith("/api/v1/documents/library"):
+            procedure = {"id": "d1", "title": "Backups", "document_type": "operating_procedure"}
+            other = {"id": "d2", "title": "Notes", "document_type": "other"}
+            status, body = 200, [procedure, other]
+        elif self.path.startswith("/api/v1/diagrams"):
+            diagram = {"id": "g1", "name": "Runtime", "node_count": 2, "preview_nodes": [{}]}
+            status, body = 200, [{**diagram, "preview_edges": [{}]}]
         else:
             status, body = 200, {"items": [{"id": "f1", "title": "No MFA"}], "next_cursor": None}
         raw = json.dumps(body).encode()
@@ -216,3 +226,15 @@ def test_links_open_the_public_workspace_not_the_internal_api(mcp) -> None:
     text = body["result"]["content"][0]["text"]
     assert f"{APP}/workspace/projects?project=" in text
     assert "127.0.0.1" not in text.split("open_in_workspace", 1)[1]
+
+
+def test_documents_open_on_their_template_and_diagram_lists_stay_small(mcp) -> None:
+    listing = call(1, "list_records", {"kind": "documents", "project": "none"})
+    status, _, body = post(mcp, listing, bearer(token()))
+    text = body["result"]["content"][0]["text"]
+    assert status == 200 and f"{APP}/workspace/documents/procedure?document=d1" in text
+    assert f'"open_in_workspace": "{APP}/workspace/documents"' in text
+    diagrams = call(2, "list_records", {"kind": "diagrams", "project": "none"})
+    status, _, body = post(mcp, diagrams, bearer(token()))
+    text = body["result"]["content"][0]["text"]
+    assert '"node_count": 2' in text and "preview_nodes" not in text and "preview_edges" not in text

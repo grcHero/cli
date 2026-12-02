@@ -223,8 +223,36 @@ SEARCHED = (
 KIND = {"type": "string", "enum": list(KINDS), "description": "Kind of record"}
 
 
-def _link(ws: Workspace, kind: str, record: dict[str, Any]) -> dict[str, Any]:
+# What a list leaves out because it is large and only useful on one record: a diagram's
+# preview of its nodes and connections (its counts stay; get_record returns the whole diagram).
+LIST_OMITS = {"diagrams": ("preview_nodes", "preview_edges")}
+
+
+def _document_pages(ws: Workspace) -> dict[str, str]:
+    """Each guided document type's template page, as the workspace opens it."""
+    catalog = ws.get("/document-templates")
+    return {
+        str(item["document_type"]): str(item["slug"])
+        for item in catalog.get("templates", [])
+        if isinstance(item, dict)
+        and item.get("kind") == "guided"
+        and item.get("document_type")
+        and item.get("slug")
+    }
+
+
+def _link(
+    ws: Workspace,
+    kind: str,
+    record: dict[str, Any],
+    documents: dict[str, str] | None = None,
+) -> dict[str, Any]:
     page = KINDS[kind]["page"].format(id=record.get("id", ""))
+    slug = (documents or {}).get(str(record.get("document_type", "")))
+    if kind == "documents" and slug:
+        # A guided document opens on its template's page, like the workspace's own links.
+        document = quote(str(record.get("id", "")), safe="")
+        page = f"/workspace/documents/{quote(slug, safe='')}?document={document}"
     return {**record, "open_in_workspace": ws.page(page)}
 
 
@@ -252,7 +280,13 @@ def list_records(args: dict[str, Any]) -> Any:
     kind = args["kind"]
     if kind not in KINDS:
         raise CliError(f"Unknown kind {kind!r}.")
-    return [_link(ws, kind, item) for item in _list(ws, kind, _limit(args))]
+    items = _list(ws, kind, _limit(args))
+    documents = _document_pages(ws) if kind == "documents" and items else None
+    omit = LIST_OMITS.get(kind, ())
+    return [
+        _link(ws, kind, {key: value for key, value in item.items() if key not in omit}, documents)
+        for item in items
+    ]
 
 
 def get_record(args: dict[str, Any]) -> Any:
@@ -265,7 +299,7 @@ def get_record(args: dict[str, Any]) -> Any:
         record = ws.get(spec["one"].format(id=wanted))
     else:
         record = find(items_of(ws.get(spec["list"])), wanted, kind.rstrip("s"))
-    return _link(ws, kind, record)
+    return _link(ws, kind, record, _document_pages(ws) if kind == "documents" else None)
 
 
 def search(args: dict[str, Any]) -> Any:
