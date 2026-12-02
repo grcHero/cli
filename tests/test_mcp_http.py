@@ -238,3 +238,20 @@ def test_documents_open_on_their_template_and_diagram_lists_stay_small(mcp) -> N
     status, _, body = post(mcp, diagrams, bearer(token()))
     text = body["result"]["content"][0]["text"]
     assert '"node_count": 2' in text and "preview_nodes" not in text and "preview_edges" not in text
+
+
+def test_a_proposal_without_a_reason_is_refused_before_anything_is_saved(mcp) -> None:
+    proposal = call(
+        1,
+        "propose_checklist_update",
+        {
+            "action": "web-headers",
+            "status": "not_applicable",
+            "report_markdown": "# Report",
+            "project": "none",
+        },
+    )
+    status, _, body = post(mcp, proposal, bearer(token()))
+    assert status == 200 and body["result"]["isError"] is True
+    assert "needs it" in body["result"]["content"][0]["text"]
+    assert tool_calls() == []

@@ -247,12 +247,9 @@ def _link(
     record: dict[str, Any],
     documents: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    if kind == "documents":
+        return {**record, "open_in_workspace": _document_page(ws, record, documents)}
     page = KINDS[kind]["page"].format(id=record.get("id", ""))
-    slug = (documents or {}).get(str(record.get("document_type", "")))
-    if kind == "documents" and slug:
-        # A guided document opens on its template's page, like the workspace's own links.
-        document = quote(str(record.get("id", "")), safe="")
-        page = f"/workspace/documents/{quote(slug, safe='')}?document={document}"
     return {**record, "open_in_workspace": ws.page(page)}
 
 
@@ -778,6 +775,9 @@ def add_evidence_link(args: dict[str, Any]) -> Any:
 
 
 def propose_checklist_update(args: dict[str, Any]) -> Any:
+    # Checked before anything is saved, so a refused proposal leaves no evidence behind.
+    if str(args.get("status")) == "not_applicable" and not str(args.get("note") or "").strip():
+        raise CliError("Say in `note` why the action does not apply; not_applicable needs it.")
     ws = _ws(args)
     action = str(args["action"])
     path = _action_path(ws, action)
@@ -904,21 +904,17 @@ def draft_document(args: dict[str, Any]) -> Any:
     }
 
 
-def _document_page(ws: Workspace, document: dict[str, Any]) -> str:
+def _document_page(
+    ws: Workspace, document: dict[str, Any], pages: dict[str, str] | None = None
+) -> str:
     """Where the workspace opens one document: its template's page, or the library."""
-    templates = ws.get("/document-templates").get("templates", [])
-    template = next(
-        (
-            item
-            for item in templates
-            if isinstance(item, dict) and item.get("document_type") == document.get("document_type")
-        ),
-        None,
+    slug = (_document_pages(ws) if pages is None else pages).get(
+        str(document.get("document_type", ""))
     )
+    if not slug:
+        return ws.page("/workspace/documents")
     ident = quote(str(document.get("id", "")), safe="")
-    if template and template.get("kind") == "guided":
-        return ws.page(f"/workspace/documents/{template['slug']}?document={ident}")
-    return ws.page("/workspace/documents")
+    return ws.page(f"/workspace/documents/{quote(slug, safe='')}?document={ident}")
 
 
 def draft_vendor(args: dict[str, Any]) -> Any:
