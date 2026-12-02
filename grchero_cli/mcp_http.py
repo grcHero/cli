@@ -64,7 +64,26 @@ def _metadata_url(value: str) -> str:
     return value
 
 
-def credentials_for(authorization: str, api_url: str) -> Credentials | None:
+def _app_origin(value: str) -> str:
+    """Where people open the workspace, such as https://app.grchero.dev (for links)."""
+    if not value:
+        return ""
+    parsed = urllib.parse.urlsplit(value.rstrip("/"))
+    local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        parsed.scheme not in ({"http", "https"} if local else {"https"})
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SystemExit("GRCHERO_APP_URL must be an HTTPS origin such as https://app.grchero.dev.")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def credentials_for(authorization: str, api_url: str, app_url: str = "") -> Credentials | None:
     """The caller's connection, from its bearer token; None when there is none."""
     scheme, _, token = authorization.partition(" ")
     match = _TOKEN.fullmatch(token.strip()) if scheme.lower() == "bearer" else None
@@ -80,10 +99,13 @@ def credentials_for(authorization: str, api_url: str) -> Credentials | None:
         expires_at=0,
         organization_id=organization,
         organization_name=organization,
+        app_url=app_url,
     )
 
 
-def make_handler(server: Server, api_url: str, metadata_url: str) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    server: Server, api_url: str, metadata_url: str, app_url: str = ""
+) -> type[BaseHTTPRequestHandler]:
     challenge = f'Bearer resource_metadata="{metadata_url}"'
     verified: dict[str, float] = {}
     lock = threading.Lock()
@@ -160,7 +182,7 @@ def make_handler(server: Server, api_url: str, metadata_url: str) -> type[BaseHT
                 return self._send(HTTPStatus.NOT_FOUND, None)
             if self.headers.get("Origin"):
                 return self._send(HTTPStatus.FORBIDDEN, {"error": "origin_not_allowed"})
-            credentials = credentials_for(self.headers.get("Authorization", ""), api_url)
+            credentials = credentials_for(self.headers.get("Authorization", ""), api_url, app_url)
             if credentials is None:
                 return self._unauthorized()
             check = accepted(credentials)
@@ -197,12 +219,19 @@ def make_handler(server: Server, api_url: str, metadata_url: str) -> type[BaseHT
 
 
 def serve_http(
-    host: str, port: int, api_url: str, metadata_url: str, read_only: bool = False
+    host: str,
+    port: int,
+    api_url: str,
+    metadata_url: str,
+    read_only: bool = False,
+    app_url: str = "",
 ) -> int:
     """Serve MCP over HTTP until stopped. Tool calls never wait for a browser confirmation."""
     confirmation_mode.wait = False
     confirmation_mode.preset = ""
-    handler = make_handler(Server(read_only), _api_origin(api_url), _metadata_url(metadata_url))
+    handler = make_handler(
+        Server(read_only), _api_origin(api_url), _metadata_url(metadata_url), _app_origin(app_url)
+    )
     httpd = ThreadingHTTPServer((host, port), handler)
     httpd.daemon_threads = True
     print(

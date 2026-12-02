@@ -203,7 +203,8 @@ def parser() -> argparse.ArgumentParser:
         "--http",
         action="store_true",
         help="Serve over HTTP for grcHero's hosted connector: each request brings its own "
-        "connection token (needs GRCHERO_API_URL and GRCHERO_MCP_METADATA_URL)",
+        "connection token (needs GRCHERO_API_URL and GRCHERO_MCP_METADATA_URL; "
+        "GRCHERO_APP_URL sets where its links open)",
     )
     mcp.add_argument("--host", default="127.0.0.1", help="Address to listen on with --http")
     mcp.add_argument("--port", type=int, default=8090, help="Port to listen on with --http")
@@ -389,6 +390,7 @@ def run(args: argparse.Namespace) -> int:
                 os.getenv("GRCHERO_API_URL", ""),
                 os.getenv("GRCHERO_MCP_METADATA_URL", ""),
                 args.read_only,
+                os.getenv("GRCHERO_APP_URL", ""),
             )
         return serve_mcp(args.read_only)
     if args.command == "login":

@@ -124,6 +124,6 @@ def submit(
             "grcHero returned an unexpected response. Check Workspace > Reports."
         ) from None
     return (
-        f"{credentials.api_url}/workspace/reports?report={quote(str(report_id))}"
+        f"{credentials.workspace_url}/workspace/reports?report={quote(str(report_id))}"
         f"&organization={quote(credentials.organization_id)}"
     )

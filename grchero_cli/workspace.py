@@ -119,7 +119,7 @@ class Workspace:
 
     def page(self, path: str) -> str:
         """A workspace page, keeping the project so the browser opens in the same place."""
-        url = f"{self.credentials.api_url}{path}"
+        url = f"{self.credentials.workspace_url}{path}"
         if self.project_id:
             url += ("&" if "?" in url else "?") + urlencode({"project": self.project_id})
         return url

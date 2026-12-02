@@ -83,7 +83,7 @@ def collect(
                     "heading": heading,
                     "items": items,
                     "more": more,
-                    "url": f"{credentials.api_url}/workspace/findings{page}",
+                    "url": f"{credentials.workspace_url}/workspace/findings{page}",
                 }
             )
     return kinds, unavailable

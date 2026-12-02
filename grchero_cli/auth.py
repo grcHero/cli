@@ -149,6 +149,14 @@ class Credentials:
     expires_at: int
     organization_id: str
     organization_name: str
+    # Where people open the workspace, when it differs from where the CLI calls the API: the
+    # hosted MCP server calls grcHero inside the server but links people to the public address.
+    app_url: str = ""
+
+    @property
+    def workspace_url(self) -> str:
+        """The origin of links a person opens in the browser."""
+        return self.app_url or self.api_url
 
     @property
     def is_api_token(self) -> bool:

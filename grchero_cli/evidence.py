@@ -147,5 +147,5 @@ def add_evidence(
             organization_id=credentials.organization_id,
             method="POST",
         )
-    workspace = f"{credentials.api_url}/workspace/evidence"
+    workspace = f"{credentials.workspace_url}/workspace/evidence"
     return f"{workspace}?project={project}" if project else workspace

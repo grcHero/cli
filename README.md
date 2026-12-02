@@ -288,7 +288,8 @@ AI agent" connector for chat apps such as claude.ai. People do not run it themse
 workspace they add the connector's address to their AI app and sign in. Each `POST /mcp`
 carries the person's own connection token and gets one JSON answer; the server keeps no session,
 never reads a saved sign-in or project, and sends the token only to the grcHero API it was
-started with (`GRCHERO_API_URL`). Without a token, or when grcHero refuses it, it answers 401
+started with (`GRCHERO_API_URL`). Links it gives people open the public workspace
+(`GRCHERO_APP_URL`), not that internal address. Without a token, or when grcHero refuses it, it answers 401
 with the protected resource metadata address (`GRCHERO_MCP_METADATA_URL`) so the app signs the
 person in again. Every request's token is checked with grcHero first, even one that needs no
 data such as listing the tools; a token that passed is trusted for a minute, kept only as a

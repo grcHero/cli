@@ -19,6 +19,7 @@ from grchero_cli.mcp_http import credentials_for, make_handler
 SEEN: list[dict] = []
 STATE: dict = {}
 METADATA = "https://mcp.grchero.test/.well-known/oauth-protected-resource/mcp"
+APP = "https://app.grchero.test"
 
 
 def token(org: str | None = None) -> str:
@@ -72,7 +73,7 @@ def mcp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         json.dumps({"projects": {"x": {"id": str(uuid4()), "name": "Saved"}}})
     )
     api, api_url = start(Api)
-    server, url = start(make_handler(Server(), api_url, METADATA))
+    server, url = start(make_handler(Server(), api_url, METADATA, APP))
     yield url
     server.shutdown()
     api.shutdown()
@@ -207,3 +208,11 @@ def test_workspace_info_names_the_workspace(mcp) -> None:
     status, _, body = post(mcp, call(1, "workspace_info", {}), bearer(token()))
     assert status == 200
     assert '"workspace": "Acme"' in body["result"]["content"][0]["text"]
+
+
+def test_links_open_the_public_workspace_not_the_internal_api(mcp) -> None:
+    status, _, body = post(mcp, call(1, "list_projects", {}), bearer(token()))
+    assert status == 200 and body["result"]["isError"] is False
+    text = body["result"]["content"][0]["text"]
+    assert f"{APP}/workspace/projects?project=" in text
+    assert "127.0.0.1" not in text.split("open_in_workspace", 1)[1]
