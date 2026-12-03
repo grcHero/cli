@@ -257,6 +257,11 @@ only.
     and shown as incomplete.
   - `propose_checklist_update` can cite documents from `draft_document` (`document_ids`); each
     is recorded as a link back to the document.
+  - `report_finding_work` reports what the agent did to fix a finding: a note, what was done,
+    what is still missing and evidence (a link to the pull request, a report). The finding does
+    not change: its owner accepts the report, which links the evidence and moves an open
+    finding to in progress, or dismisses it. Review and closing stay with people. A newer
+    report on the same finding replaces a waiting one.
   - `save_agent_report` stores a report as a Markdown evidence file marked not reviewed, and
     `add_evidence_link` records an address (grcHero never opens it). `link_evidence` links
     evidence to a control.

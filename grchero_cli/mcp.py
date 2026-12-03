@@ -78,7 +78,8 @@ INSTRUCTIONS = (
     "starts with a few questions: read them with project_questions, look at the code and "
     "configuration, and propose answers with propose_project_answers. Everything you write "
     "is a draft for a person: propose a checklist update (never claim an action is done "
-    "when parts are missing; list them), save a report as evidence, propose a diagram, or "
+    "when parts are missing; list them), report work on a finding (never say it is fixed "
+    "or closed), save a report as evidence, propose a diagram, or "
     "draft a finding, risk, asset, control, change record, exception or document. Say what "
     "you checked and mark guesses as unverified; never put passwords, keys or personal data "
     "in what you write. Decisions (accepting, approving, reviewing, closing, publishing) "
@@ -828,6 +829,38 @@ def propose_checklist_update(args: dict[str, Any]) -> Any:
     }
 
 
+def report_finding_work(args: dict[str, Any]) -> Any:
+    ws = _ws(args)
+    finding = as_id(str(args["finding"]), "finding")
+    missing = [str(line) for line in args.get("missing") or []]
+    evidence = [as_id(str(ident), "evidence_ids") for ident in args.get("evidence_ids") or []]
+    report = str(args.get("report_markdown") or "").strip()
+    if report:
+        # As with a checklist proposal: a report that cannot be stored becomes a stated gap.
+        try:
+            name = str(args.get("report_name") or "finding fix")
+            evidence.append(str(_report(ws, name, report)["id"]))
+        except CliError as cause:
+            missing.append(f"The report was not stored as evidence: {cause}"[:300])
+    body = {
+        "note": str(args["note"]),
+        "done": [str(line) for line in args.get("done") or []],
+        "missing": missing,
+        "evidence_ids": evidence[:10],
+    }
+    saved = ws.call("POST", f"/findings/{finding}/proposals", body)
+    keys = ("id", "complete", "done", "missing", "written_by", "status")
+    return {
+        **{key: saved.get(key) for key in keys},
+        "finding": finding,
+        "evidence_ids": body["evidence_ids"],
+        "result": "Saved as a report waiting for the finding's owner. The finding has not "
+        "changed; a person accepts it (linking the evidence) or dismisses it in the workspace. "
+        "A newer report on the same finding replaces this one.",
+        "open_in_workspace": ws.page(KINDS["findings"]["page"].format(id=finding)),
+    }
+
+
 def propose_diagram(args: dict[str, Any]) -> Any:
     ws = _ws(args)
     body = {"name": args["name"], "text": args["diagram"], "project_id": ws.project_id}
@@ -1317,6 +1350,43 @@ TOOLS = [
             ("action", "status"),
         ),
         propose_checklist_update,
+        draft=True,
+    ),
+    Tool(
+        "report_finding_work",
+        "Report work on a finding",
+        "Report what you did to fix a finding (find it with list_records or search). Nothing "
+        "changes on the finding: its owner accepts the report, which links the evidence and "
+        "moves an open finding to in progress, or dismisses it. Say what you did in `done` and "
+        "everything still to do or check in `missing`. Never say a finding is fixed or closed; "
+        "a person reviews and closes it. A report given here is stored as evidence marked not "
+        "reviewed.",
+        _schema(
+            {
+                "finding": _text("Finding ID", minLength=1, maxLength=60),
+                "note": _text(
+                    "A short summary for the finding's owner", minLength=3, maxLength=4000
+                ),
+                "done": {**LINES, "description": "What you changed or checked, one line each"},
+                "missing": {**LINES, "description": "What is still to do or unverified"},
+                "evidence_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 9,
+                    "description": "Evidence already in grcHero for the fix, such as a link "
+                    "to the pull request from add_evidence_link",
+                },
+                "report_markdown": _text(
+                    "Your report in Markdown: what was wrong, what changed, how you checked "
+                    "it. No secrets or personal data.",
+                    maxLength=REPORT_LIMIT,
+                ),
+                "report_name": _text("A short name for the report", maxLength=200),
+                "project": PROJECT,
+            },
+            ("finding", "note"),
+        ),
+        report_finding_work,
         draft=True,
     ),
     Tool(

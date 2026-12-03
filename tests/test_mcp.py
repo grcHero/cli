@@ -158,6 +158,15 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                     "status": "pending",
                 }
                 return respond(self, 201, STATE["proposal"])
+            if path == f"/api/v1/findings/{FINDING}/proposals" and method == "POST":
+                report = {
+                    "id": "fp1",
+                    **body,
+                    "complete": not body["missing"],
+                    "written_by": self.headers.get("X-Grchero-Agent"),
+                    "status": "pending",
+                }
+                return respond(self, 201, report)
             if path == f"/api/v1/projects/{PROJECT}/checklist-proposals":
                 return respond(self, 200, [STATE["proposal"]] if STATE.get("proposal") else [])
             if path == "/api/v1/diagram-proposals" and method == "POST":
@@ -336,7 +345,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 29
+    assert len(tools) == 30
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -525,7 +534,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 29
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 30
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -587,6 +596,40 @@ def test_the_checklist_is_read_and_an_update_is_only_ever_proposed(workspace) ->
     assert f"finding={FINDING}" in waiting["records_not_checked"][0]["open_in_workspace"]
     assert "not an action key" in replies[5]["result"]["content"][0]["text"]
     assert "Name a project" in replies[6]["result"]["content"][0]["text"]
+
+
+def test_work_on_a_finding_is_only_ever_reported(workspace) -> None:
+    report = {
+        "finding": FINDING,
+        "note": "MFA is now required on the admin panel.",
+        "done": ["Added the MFA check to the admin login"],
+        "missing": ["Not deployed yet"],
+        "evidence_ids": [EVIDENCE],
+        "report_markdown": "## Fix\nThe admin login now asks for a second step.",
+        "project": PROJECT,
+    }
+    replies = session(
+        False,
+        initialize(),
+        call(2, "report_finding_work", report),
+        call(3, "report_finding_work", {**report, "finding": "../../organizations"}),
+        call(4, "report_finding_work", {"finding": FINDING, "note": "x", "project": PROJECT}),
+    )
+    saved = data(replies[1]["result"])
+    assert saved["status"] == "pending" and saved["complete"] is False
+    assert saved["evidence_ids"] == [EVIDENCE, EVIDENCE] and "has not changed" in saved["result"]
+    assert f"/workspace/findings?finding={FINDING}" in saved["open_in_workspace"]
+    upload = next(r for r in SEEN if r["path"].startswith("/api/v1/evidence/files"))
+    assert "not%20reviewed" in upload["path"]
+    sent = next(r for r in SEEN if r["path"].endswith(f"/findings/{FINDING}/proposals"))
+    assert set(sent["body"]) == {"note", "done", "missing", "evidence_ids"}
+    # The finding itself is never changed from here.
+    assert not [r for r in SEEN if r["method"] in {"PUT", "PATCH", "DELETE"}]
+    assert not [r for r in SEEN if r["path"] == f"/api/v1/findings/{FINDING}"]
+    assert replies[2]["result"]["isError"] is True
+    assert len([r for r in SEEN if r["path"].endswith("/proposals")]) == 1
+    short = replies[3]["result"]
+    assert short["isError"] and "too short" in short["content"][0]["text"]
 
 
 def test_the_agent_answers_the_project_questions_and_a_person_uses_them(workspace) -> None:
