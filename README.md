@@ -257,11 +257,16 @@ only.
     and shown as incomplete.
   - `propose_checklist_update` can cite documents from `draft_document` (`document_ids`); each
     is recorded as a link back to the document.
-  - `report_finding_work` reports what the agent did to fix a finding: a note, what was done,
-    what is still missing and evidence (a link to the pull request, a report). The finding does
-    not change: its owner accepts the report, which links the evidence and moves an open
-    finding to in progress, or dismisses it. Review and closing stay with people. A newer
-    report on the same finding replaces a waiting one.
+  - `report_finding_work` reports what the agent did to fix a finding: a note, what it
+    changed, how it checked the fix, what is still missing and evidence (a link to the pull
+    request, a file, a report). The finding does not change: its owner accepts the report,
+    which links the evidence, fills in the fix and how it was checked where those are empty and
+    moves an open finding to in progress, or dismisses it. Review and closing stay with people.
+    A newer report on the same finding becomes the one to decide; earlier ones stay on it.
+  - `add_evidence_file` stores a file the agent read itself (a screenshot, PDF, log or export,
+    up to 5 MB) as evidence marked not reviewed. The agent sends the contents; the tool never
+    opens a path. Only the workspace's evidence types are taken, never source code, grcHero
+    scans the file for malware, and text that looks like a key or token is refused.
   - `save_agent_report` stores a report as a Markdown evidence file marked not reviewed, and
     `add_evidence_link` records an address (grcHero never opens it). `link_evidence` links
     evidence to a control.
@@ -276,8 +281,10 @@ only.
     an answer a person wrote, and while the questionnaire is with a reviewer or was accepted.
 - **No decisions.** There is no tool to accept, approve, review, close, publish, delete or
   administer: each record carries an `open_in_workspace` link for the person who decides.
-- **No local files.** No tool reads a file from your computer. To add a file as evidence, run
-  `grchero evidence add FILE` yourself. A report that looks like it holds a key or token is
+- **No local files.** No tool reads a file from your computer or takes a path. An agent adds a
+  file only by sending its contents to `add_evidence_file`, so the agent's own file
+  permissions decide what it can read; `grchero evidence add FILE` stays the way to add a file
+  yourself or anything over 5 MB. A report or file that looks like it holds a key or token is
   refused.
 - **Held to its tools.** grcHero refuses any request from the MCP server that is not one its
   tools send, and limits how fast an agent may call it.

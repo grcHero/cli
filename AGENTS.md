@@ -3,9 +3,12 @@
 Require a live grcHero account and workspace authorization before every scan,
 including scope previews. Analysis still runs locally: never upload source files,
 execute reviewed source or include detected credentials in terminal/JSON/SARIF output.
-`grchero evidence add` is the only file upload: one file the person names, of a type the
-workspace accepts as evidence (never source code or folders), after a preview and
-confirmation (`--yes` in CI). It lands as unreviewed evidence; never mark it reviewed.
+`grchero evidence add` uploads one file the person names, of a type the workspace accepts as
+evidence (never source code or folders), after a preview and confirmation (`--yes` in CI). The
+only other file upload is the MCP tool `add_evidence_file`: contents the agent sends itself (at
+most `mcp.FILE_LIMIT`), never a path, named from what it shows plus a type the workspace accepts,
+refused when the text looks like a credential. Both land as unreviewed evidence; never mark one
+reviewed.
 `grchero deps` sends only 4-hex-character prefixes of sha256(normalized package name),
 grouped by ecosystem; never send package names, versions or lockfiles, and match
 advisories to versions locally.

@@ -1,5 +1,6 @@
 """`grchero mcp`: a local MCP server with read and draft tools and no decisions (ADR 0017)."""
 
+import base64
 import io
 import json
 import os
@@ -9,10 +10,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from grchero_cli import __version__, auth, mcp
+from grchero_cli import __version__, auth, mcp, mcp_http
 
 ORG = "00000000-0000-4000-8000-000000000001"
 ME = "00000000-0000-4000-8000-0000000000b1"
@@ -48,7 +50,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""
             if self.headers.get("Content-Type") == "application/octet-stream":
-                body = {"file": raw.decode()}
+                body = {"file": raw.decode(errors="replace")}
             else:
                 body = json.loads(raw) if raw else None
             SEEN.append(
@@ -56,6 +58,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                     "method": method,
                     "path": self.path,
                     "body": body,
+                    "size": len(raw),
                     "client": self.headers.get("X-Grchero-Client"),
                     "agent": self.headers.get("X-Grchero-Agent"),
                 }
@@ -345,7 +348,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 30
+    assert len(tools) == 31
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -534,7 +537,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 30
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 31
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -622,6 +625,7 @@ def test_work_on_a_finding_is_only_ever_reported(workspace) -> None:
     upload = next(r for r in SEEN if r["path"].startswith("/api/v1/evidence/files"))
     assert "not%20reviewed" in upload["path"]
     sent = next(r for r in SEEN if r["path"].endswith(f"/findings/{FINDING}/proposals"))
+    # Checked lines go only when given, so an older grcHero still takes the report.
     assert set(sent["body"]) == {"note", "done", "missing", "evidence_ids"}
     # The finding itself is never changed from here.
     assert not [r for r in SEEN if r["method"] in {"PUT", "PATCH", "DELETE"}]
@@ -681,6 +685,64 @@ def test_what_cannot_be_saved_becomes_a_stated_gap(workspace) -> None:
     saved = data(replies[1]["result"])
     assert saved["proposed_status"] == "in_progress" and saved["evidence_ids"] == []
     assert "was not stored as evidence" in saved["missing"][0]
+
+
+def test_a_report_says_how_the_fix_was_checked(workspace) -> None:
+    report = {
+        "finding": FINDING,
+        "note": "The container runs as uid 10001.",
+        "done": ["Set USER app in the Dockerfile"],
+        "checked": ["Ran ps in the container and saw uid 10001"],
+        "project": PROJECT,
+    }
+    replies = session(False, initialize(), call(2, "report_finding_work", report))
+    assert replies[1]["result"].get("isError") is not True
+    sent = next(r for r in SEEN if r["path"].endswith(f"/findings/{FINDING}/proposals"))
+    assert sent["body"]["checked"] == ["Ran ps in the container and saw uid 10001"]
+
+
+def test_an_agent_adds_a_file_it_read_as_unreviewed_evidence(workspace) -> None:
+    STATE["capabilities"] = {
+        "upload": True,
+        "accepted_extensions": [".png", ".txt", ".md"],
+        "max_upload_bytes": 10**6,
+    }
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+
+    def add(ident: int, **args: Any) -> dict[str, Any]:
+        args = {"name": "Restore test", "project": PROJECT, **args}
+        return call(ident, "add_evidence_file", args)
+
+    replies = session(
+        False,
+        initialize(),
+        add(2, extension="PNG", content_base64=base64.b64encode(png).decode()),
+        add(3, extension="txt/../../etc", content_base64="aGVsbG8="),
+        add(4, extension=".py", content_base64="cHJpbnQoMSk="),
+        add(5, extension="txt", content_base64="not base64!"),
+        add(
+            6,
+            extension="txt",
+            content_base64=base64.b64encode(b"KEY=AKIA" + b"A" * 16).decode(),
+        ),
+        add(7, extension="png", content_base64="QUFB", path="~/.ssh/id_rsa"),
+    )
+    saved = data(replies[1]["result"])
+    assert saved["id"] == EVIDENCE and "not reviewed" in saved["status"]
+    assert "/workspace/evidence" in saved["open_in_workspace"]
+    uploads = [r for r in SEEN if r["path"].startswith("/api/v1/evidence/files")]
+    assert len(uploads) == 1 and uploads[0]["size"] == len(png)
+    # The stored name comes from what the file shows, never a path the agent gives.
+    assert "filename=Restore-test.png" in uploads[0]["path"]
+    assert "Agent%20file%3A%20Restore%20test%20%28not%20reviewed%29" in uploads[0]["path"]
+    assert "wrong form" in replies[2]["result"]["content"][0]["text"]
+    assert "does not accept .py" in replies[3]["result"]["content"][0]["text"]
+    assert "not valid base64" in replies[4]["result"]["content"][0]["text"]
+    assert "key or token" in replies[5]["result"]["content"][0]["text"]
+    # A path is not an argument: the tool never reads a file itself.
+    assert replies[6]["result"]["isError"] is True
+    assert mcp.FILE_BASE64_LIMIT * 3 // 4 >= mcp.FILE_LIMIT
+    assert mcp.FILE_BASE64_LIMIT + 10_000 < mcp_http.BODY_LIMIT
 
 
 def test_a_report_never_carries_a_credential_or_a_local_file(workspace) -> None:

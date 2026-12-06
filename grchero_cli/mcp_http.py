@@ -34,7 +34,8 @@ from .workspace import NO_PROJECT, open_workspace
 
 # The connection tokens grcHero issues: `grcm_` + the workspace id in hex + `_` + a secret.
 _TOKEN = re.compile(r"grcm_([0-9a-f]{32})_[A-Za-z0-9_-]{32,}")
-BODY_LIMIT = 1_048_576
+# Room for one evidence file (`mcp.FILE_LIMIT`, 5 MB) as base64 with the request around it.
+BODY_LIMIT = 8 * 1_048_576
 # How long a token grcHero accepted is trusted without asking again.
 VERIFIED_SECONDS = 60
 VERIFIED_LIMIT = 10_000
