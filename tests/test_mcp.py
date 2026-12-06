@@ -21,6 +21,9 @@ ME = "00000000-0000-4000-8000-0000000000b1"
 FINDING = "00000000-0000-4000-8000-0000000000f1"
 PROJECT = "00000000-0000-4000-8000-0000000000a1"
 EVIDENCE = "00000000-0000-4000-8000-0000000000e1"
+REVIEWER = "00000000-0000-4000-8000-0000000000b2"
+CONTROL = "00000000-0000-4000-8000-0000000000c9"
+ASSET = "00000000-0000-4000-8000-0000000000d1"
 DOC = "00000000-0000-4000-8000-0000000000d1"
 ACTION = "access.mfa"
 FORM = "00000000-0000-4000-8000-0000000000c1"
@@ -72,6 +75,18 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return None
+            if path == "/api/v1/findings/assignees":
+                people = [
+                    {"user_id": ME, "display_name": "Me", "can_review": True},
+                    {"user_id": REVIEWER, "display_name": "Asha", "can_review": True},
+                    {"user_id": "u3", "display_name": "Ben", "can_review": False},
+                ]
+                return respond(self, 200, people)
+            if path == f"/api/v1/findings/{FINDING}" and method == "GET":
+                return respond(self, 200, {"id": FINDING, "owner_id": ME})
+            if path.startswith("/api/v1/controls") and method == "GET":
+                control = {"id": CONTROL, "code": "OPS-9", "title": "Containers run unprivileged"}
+                return respond(self, 200, [control])
             if path == "/api/v1/findings":
                 items = [
                     {"id": FINDING, "title": "Admin panel without MFA", "status": "open"},
@@ -348,7 +363,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 31
+    assert len(tools) == 32
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -395,6 +410,7 @@ def test_read_only_offers_no_drafts(workspace) -> None:
         "get_checklist_action",
         "waiting_for_a_person",
         "document_templates",
+        "finding_people",
     }
     refused = session(True, initialize(), call(2, "draft_risk", {"title": "Single admin"}))
     assert refused[1]["error"]["code"] == -32602
@@ -537,7 +553,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 31
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 32
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -699,6 +715,45 @@ def test_a_report_says_how_the_fix_was_checked(workspace) -> None:
     assert replies[1]["result"].get("isError") is not True
     sent = next(r for r in SEEN if r["path"].endswith(f"/findings/{FINDING}/proposals"))
     assert sent["body"]["checked"] == ["Ran ps in the container and saw uid 10001"]
+
+
+def test_a_report_names_the_asset_control_and_a_reviewer_the_person_chose(workspace) -> None:
+    replies = session(
+        False,
+        initialize(),
+        call(2, "finding_people", {"finding": FINDING, "project": PROJECT}),
+        call(
+            3,
+            "report_finding_work",
+            {
+                "finding": FINDING,
+                "note": "Linked the fix to its asset and control.",
+                "affected_asset": ASSET,
+                "control": "OPS-9",
+                "reviewer": "asha",
+                "project": PROJECT,
+            },
+        ),
+        call(
+            4,
+            "report_finding_work",
+            {"finding": FINDING, "note": "Owner reviews it.", "reviewer": "Me", "project": PROJECT},
+        ),
+    )
+    # The owner and people without review permission are never offered.
+    listed = data(replies[1]["result"])
+    assert listed["reviewers"] == [{"user_id": REVIEWER, "name": "Asha"}]
+    assert "Ask the person" in listed["note"]
+    sent = [r for r in SEEN if r["path"].endswith(f"/findings/{FINDING}/proposals")]
+    assert len(sent) == 1
+    body = sent[0]["body"]
+    assert (body["affected_asset_id"], body["control_id"], body["reviewer_id"]) == (
+        ASSET,
+        CONTROL,
+        REVIEWER,
+    )
+    refused = replies[3]["result"]
+    assert refused["isError"] and "finding_people" in refused["content"][0]["text"]
 
 
 def test_an_agent_adds_a_file_it_read_as_unreviewed_evidence(workspace) -> None:

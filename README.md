@@ -263,6 +263,9 @@ only.
     which links the evidence, fills in the fix and how it was checked where those are empty and
     moves an open finding to in progress, or dismisses it. Review and closing stay with people.
     A newer report on the same finding becomes the one to decide; earlier ones stay on it.
+    A report can also propose the affected asset (its id), the control (code or id) and a
+    reviewer; accepting fills each only where the finding has none. `finding_people` lists who
+    may review a finding (never its owner), so the agent asks you which one to name.
   - `add_evidence_file` stores a file the agent read itself (a screenshot, PDF, log or export,
     up to 5 MB) as evidence marked not reviewed. The agent sends the contents; the tool never
     opens a path. Only the workspace's evidence types are taken, never source code, grcHero
