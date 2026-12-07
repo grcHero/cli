@@ -255,6 +255,9 @@ only.
     what is still missing and evidence. The action does not change: a person accepts or
     dismisses the proposal in the workspace. With anything missing it is saved as in progress
     and shown as incomplete.
+  - `propose_checklist_action` proposes an action the project's checklist is missing (a title,
+    what to do, why and what done looks like). A person adds it, and it then counts like any
+    action, or dismisses it.
   - `propose_checklist_update` can cite documents from `draft_document` (`document_ids`); each
     is recorded as a link back to the document.
   - `report_finding_work` reports what the agent did to fix a finding: a note, what it

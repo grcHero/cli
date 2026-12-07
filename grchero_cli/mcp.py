@@ -84,7 +84,8 @@ INSTRUCTIONS = (
     "starts with a few questions: read them with project_questions, look at the code and "
     "configuration, and propose answers with propose_project_answers. Everything you write "
     "is a draft for a person: propose a checklist update (never claim an action is done "
-    "when parts are missing; list them), report work on a finding (say what you "
+    "when parts are missing; list them), propose an action the checklist is missing, "
+    "report work on a finding (say what you "
     "changed and how you checked it, and propose the affected asset, the control and a "
     "reviewer when the finding has none; never say it is fixed or closed), save a report or a "
     "file as evidence, propose a diagram, or "
@@ -943,6 +944,32 @@ def _reviewer(ws: Workspace, finding: str, wanted: str) -> str:
     raise CliError(f"More than one reviewer is called {wanted!r}. Use their user_id.")
 
 
+def propose_checklist_action(args: dict[str, Any]) -> Any:
+    """Propose an action the project's checklist misses. The checklist does not change: a person
+    adds it (then it counts like any action) or dismisses it in the workspace."""
+    ws = _ws(args)
+    project = _project(ws)
+    body = {
+        "title": str(args["title"]),
+        "action": str(args.get("what_to_do") or ""),
+        "why": str(args.get("why") or ""),
+        "good": str(args.get("done_looks_like") or ""),
+        "note": str(args.get("note") or ""),
+    }
+    for field in ("title", "action", "why", "good", "note"):
+        if _CREDENTIAL.search(body[field]):
+            raise CliError("The proposal looks like it holds a key or token. Remove it.")
+    saved = ws.call("POST", f"/projects/{project}/checklist-additions", body)
+    return {
+        "id": saved.get("id"),
+        "title": body["title"],
+        "status": saved.get("status"),
+        "result": "Saved as a proposal. The checklist has not changed; a person adds the "
+        "action or dismisses it in the workspace.",
+        "open_in_workspace": _checklist_page(ws),
+    }
+
+
 def report_finding_work(args: dict[str, Any]) -> Any:
     ws = _ws(args)
     finding = as_id(str(args["finding"]), "finding")
@@ -1446,6 +1473,27 @@ TOOLS = [
             ("evidence_id", "control"),
         ),
         link_evidence,
+        draft=True,
+    ),
+    Tool(
+        "propose_checklist_action",
+        "Propose a missing checklist action",
+        "Propose an action the project's checklist is missing, for example a safeguard the "
+        "code needs that no listed action covers. Read list_checklist first and never repeat an "
+        "action that is there. Nothing changes: a person adds it to the checklist or dismisses "
+        "it in the workspace.",
+        _schema(
+            {
+                "title": _text("A short name for the action", minLength=1, maxLength=200),
+                "what_to_do": _text("What to do, in a few sentences", maxLength=2000),
+                "why": _text("Why the project needs it, from what you saw", maxLength=2000),
+                "done_looks_like": _text("What done looks like", maxLength=2000),
+                "note": _text("Anything the person should know", maxLength=2000),
+                "project": PROJECT,
+            },
+            ("title",),
+        ),
+        propose_checklist_action,
         draft=True,
     ),
     Tool(

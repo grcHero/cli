@@ -75,6 +75,8 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return None
+            if path == f"/api/v1/projects/{PROJECT}/checklist-additions" and method == "POST":
+                return respond(self, 201, {"id": "add1", "status": "pending"})
             if path == "/api/v1/findings/assignees":
                 people = [
                     {"user_id": ME, "display_name": "Me", "can_review": True},
@@ -363,7 +365,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 32
+    assert len(tools) == 33
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -553,7 +555,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 32
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 33
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -754,6 +756,37 @@ def test_a_report_names_the_asset_control_and_a_reviewer_the_person_chose(worksp
     )
     refused = replies[3]["result"]
     assert refused["isError"] and "finding_people" in refused["content"][0]["text"]
+
+
+def test_a_missing_checklist_action_is_only_ever_proposed(workspace) -> None:
+    proposal = {
+        "title": "Rotate the webhook secret",
+        "what_to_do": "Rotate it every 90 days and after any leak.",
+        "why": "The payment webhook secret has never been rotated.",
+        "done_looks_like": "A rotation date in the runbook and the secret changed.",
+        "project": PROJECT,
+    }
+    replies = session(
+        False,
+        initialize(),
+        call(2, "propose_checklist_action", proposal),
+        call(3, "propose_checklist_action", {**proposal, "note": "AKIA" + "A" * 16}),
+        call(4, "propose_checklist_action", {"title": "No project"}),
+    )
+    saved = data(replies[1]["result"])
+    assert saved["status"] == "pending" and "has not changed" in saved["result"]
+    sent = [r for r in SEEN if r["path"].endswith(f"/projects/{PROJECT}/checklist-additions")]
+    assert len(sent) == 1
+    assert sent[0]["body"] == {
+        "title": "Rotate the webhook secret",
+        "action": "Rotate it every 90 days and after any leak.",
+        "why": "The payment webhook secret has never been rotated.",
+        "good": "A rotation date in the runbook and the secret changed.",
+        "note": "",
+    }
+    assert "key or token" in replies[2]["result"]["content"][0]["text"]
+    # Nothing about the checklist itself is changed from here.
+    assert not [r for r in SEEN if r["method"] in {"PUT", "PATCH", "DELETE"}]
 
 
 def test_an_agent_adds_a_file_it_read_as_unreviewed_evidence(workspace) -> None:
