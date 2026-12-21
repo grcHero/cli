@@ -490,7 +490,50 @@ def _proposal(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     keys = ("id", "proposed_status", "note", "done", "missing", "complete", "written_by")
-    return {key: value.get(key) for key in keys} | {"waiting_for": "a person to accept or dismiss"}
+    return {key: value.get(key) for key in keys} | {
+        "check_again_on": value.get("follow_up_on"),
+        "ready_for_review": bool(value.get("ready")),
+        "waiting_for": "a person to accept or dismiss",
+    }
+
+
+ANSWERS = {"accepted": "accepted", "dismissed": "dismissed"}
+
+
+def _answered(ws: Workspace, action: str | None = None) -> list[dict[str, Any]]:
+    """Proposals a person already answered, newest first, with what they told the agent."""
+    rows = []
+    for item in items_of(ws.get(f"/projects/{_project(ws)}/checklist-proposals")):
+        if item.get("status") not in ANSWERS or (action and item.get("item_key") != action):
+            continue
+        rows.append(
+            {
+                "action": item.get("item_key"),
+                "answer": ANSWERS[str(item.get("status"))],
+                "reviewer_note": item.get("decision_note") or None,
+                "answered_at": item.get("decided_at"),
+                "proposed_status": item.get("proposed_status"),
+                "note": item.get("note"),
+                "done": item.get("done"),
+                "missing": item.get("missing"),
+                "written_by": item.get("written_by"),
+                "proposed_at": item.get("created_at"),
+            }
+        )
+    return rows
+
+
+def past_proposals(args: dict[str, Any]) -> Any:
+    ws = _ws(args)
+    action = str(args["action"]) if args.get("action") else None
+    if action:
+        _action_path(ws, action)
+    rows = _answered(ws, action)[: _limit(args)]
+    return {
+        "proposals": rows,
+        "how_to_use": "Read these before proposing. Do not send again what a person dismissed "
+        "unless something changed; say what changed. A reviewer_note is the person's own words.",
+    }
 
 
 def _action_page(ws: Workspace, action: str) -> str:
@@ -554,6 +597,17 @@ def get_checklist_action(args: dict[str, Any]) -> Any:
         ],
         "reviewed": item.get("reviewed_at") is not None,
         "proposal_waiting": _proposal(item.get("proposal")),
+        # What is still missing, kept from accepted proposals. The action cannot be marked done
+        # while one is open, and only a person closes one: finish these first.
+        "open_gaps": [
+            {"text": gap.get("text"), "since": gap.get("created_at")}
+            for gap in item.get("gaps") or []
+            if gap.get("status") == "open"
+        ],
+        "check_again_on": item.get("follow_up_on"),
+        "check_again_note": item.get("follow_up_note") or None,
+        "related_records": item.get("record_count") or 0,
+        "answered_proposals": _answered(ws, action)[:5],
         "how_it_is_done": brief.get("mode_label"),
         "wants_a_diagram": bool(brief.get("diagram")),
         "brief": brief.get("markdown"),
@@ -837,11 +891,16 @@ def add_evidence_link(args: dict[str, Any]) -> Any:
     if not re.match(r"https?://[^\s]+$", url):
         raise CliError("Give a web address starting with https:// or http://.")
     body = {"kind": "link", "name": args["name"], "url": url, "project_id": ws.project_id}
+    change = args.get("code_change")
+    if change:
+        body["change_state"] = str(change)
     record = ws.call("POST", "/evidence", body)
     return {
         "id": record.get("id"),
         "name": record.get("name"),
-        "status": "recorded as a link, not reviewed; grcHero never opens the address",
+        "code_change": record.get("change_state"),
+        "status": "recorded as a link, not reviewed; grcHero never opens the address"
+        + (f", so '{change}' is your statement, shown as stated" if change else ""),
         "open_in_workspace": ws.page("/workspace/evidence"),
     }
 
@@ -888,6 +947,11 @@ def propose_checklist_update(args: dict[str, Any]) -> Any:
         "evidence_ids": evidence,
         "document_ids": documents,
     }
+    if args.get("check_again_on"):
+        body["follow_up_on"] = str(args["check_again_on"])
+        body["follow_up_note"] = str(args.get("check_again_note") or "")
+    elif args.get("check_again_note"):
+        raise CliError("`check_again_note` needs the day in `check_again_on` (YYYY-MM-DD).")
     proposal = ws.call("POST", f"{path}/proposals", body)
     return {
         **(_proposal(proposal) or {}),
@@ -1357,8 +1421,9 @@ TOOLS = [
         "get_checklist_action",
         "Read a checklist action and its brief",
         "One action in full: what to do, the steps, what good looks like, how to verify it, "
-        "where it stands, and a brief written for an agent that says how to answer. The brief "
-        "holds guidance only, never the workspace's records.",
+        "where it stands, what is still missing (`open_gaps`, which block marking it done), "
+        "how a person answered earlier proposals for it, and a brief written for an agent that "
+        "says how to answer. The brief holds guidance only, never the workspace's records.",
         _schema(
             {
                 "action": _text("Action key from list_checklist", maxLength=120),
@@ -1379,6 +1444,21 @@ TOOLS = [
         "that nobody has used, accepted, opened or dismissed yet.",
         _schema({"project": PROJECT}),
         waiting_for_a_person,
+    ),
+    Tool(
+        "past_proposals",
+        "Checklist proposals a person answered",
+        "Your earlier checklist proposals for this project that a person accepted or "
+        "dismissed, newest first, with the note the person left for you. Read it before "
+        "proposing, so you do not send again what was turned down.",
+        _schema(
+            {
+                "action": _text("Only this action key (optional)", maxLength=120),
+                "project": PROJECT,
+                "limit": {"type": "integer", "minimum": 1, "maximum": LIST_LIMIT},
+            }
+        ),
+        past_proposals,
     ),
     Tool(
         "document_templates",
@@ -1502,6 +1582,10 @@ TOOLS = [
         "Propose where a checklist action stands. Nothing changes: a person accepts or "
         "dismisses the proposal in the workspace. Say what you did in `done` and everything "
         "you could not do or check in `missing`; with anything missing, propose in_progress. "
+        "Read get_checklist_action first: finish its `open_gaps` and heed how earlier proposals "
+        "were answered. For a fix that must be watched before it counts (a setting left in log "
+        "mode for a week), give the day to look again in `check_again_on`. Cite the pull "
+        "request or commit with add_evidence_link and its `code_change` state. "
         "A report given here is stored as evidence marked not reviewed.",
         _schema(
             {
@@ -1534,6 +1618,13 @@ TOOLS = [
                     "description": "Documents from draft_document that the action asked for; "
                     "the person reads each on the proposal, and each is linked as evidence",
                 },
+                "check_again_on": _text(
+                    "A day to look at the action again (YYYY-MM-DD); it waits in the person's "
+                    "tasks from that day",
+                    pattern=r"^\d{4}-\d{2}-\d{2}$",
+                    maxLength=10,
+                ),
+                "check_again_note": _text("What to look for on that day", maxLength=300),
                 "project": PROJECT,
             },
             ("action", "status"),
@@ -1655,11 +1746,18 @@ TOOLS = [
         "add_evidence_link",
         "Record a link as evidence",
         "Record where evidence lives (a dashboard, a pull request, a wiki page). grcHero "
-        "stores the address and never opens it.",
+        "stores the address and never opens it. For a pull request, commit or release, say "
+        "where it stands in `code_change`: only what you checked yourself, never a guess. "
+        "When it later merges or ships, record the link again with the new state.",
         _schema(
             {
                 "name": _text("What the link shows", minLength=1, maxLength=300),
                 "url": _text("https:// address", minLength=8, maxLength=2000),
+                "code_change": {
+                    "type": "string",
+                    "enum": ["open", "merged", "released"],
+                    "description": "For a link to a code change: where it stands now",
+                },
                 "project": PROJECT,
             },
             ("name", "url"),

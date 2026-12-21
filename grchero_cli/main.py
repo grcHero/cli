@@ -23,7 +23,7 @@ from .deps import run_deps
 from .evidence import add_evidence
 from .mcp import serve as serve_mcp
 from .results import dependencies_to_sarif, existing_findings, fingerprint, to_sarif
-from .scanner import applicable_rule_ids, inspect_files
+from .scanner import RULES_VERSION, applicable_rule_ids, inspect_files
 from .scope import CliError, collect, load_configuration, read_text
 from .submit import submit as submit_report
 from .work import display as display_work
@@ -46,6 +46,21 @@ RULES = [
     ("docker-user-review", "low", "Dockerfile without an explicit USER directive"),
     ("literal-credential", "high", "Credential-like literals in selected source files"),
     ("dynamic-evaluation", "medium", "Dynamic eval call in selected source files"),
+    (
+        "security-switch-off",
+        "medium",
+        "A variable in an environment file whose name suggests a protection is off",
+    ),
+    (
+        "cors-any-origin",
+        "medium",
+        "Cross-origin access allowed from any site in selected source files",
+    ),
+    (
+        "routes-auth-review",
+        "low",
+        "A selected source file that declares routes and names no authentication check",
+    ),
 ]
 SEVERITY = {"none": 4, "high": 3, "medium": 2, "low": 1}
 # Tiers of the hand-written commands, for `grchero help --json` (catalog commands carry their own).
@@ -529,7 +544,7 @@ def run(args: argparse.Namespace) -> int:
         report = {
             "schema_version": 1,
             "cli_version": __version__,
-            "rules_version": "2026.1",
+            "rules_version": RULES_VERSION,
             "mode": "local",
             "created_at": datetime.now(UTC).isoformat(),
             "files": [file.path for file in files],

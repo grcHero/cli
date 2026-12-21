@@ -197,7 +197,7 @@ known advisory matched the locked versions.
 
 Exit codes: `0` completed below threshold, `1` observations at/above `--fail-on`, `2` invalid input or I/O, `130` interrupted. The threshold defaults to `none`.
 
-There are seven narrow text heuristics: credential-like assignments in environment or source files, dynamic evaluation, production debug settings, broad workflow permissions, privileged pull-request workflow events, and Dockerfile user review. A clean result means only that these rules found nothing in the selected files. It does not establish security or compliance.
+There are ten narrow text heuristics (rules `2026.2`): credential-like assignments in environment or source files, dynamic evaluation, production debug settings, broad workflow permissions, privileged pull-request workflow events, Dockerfile user review and, since 0.13.0, three more. In an environment file, a variable whose name suggests a protection is switched off (`DISABLE_AUTH=true`, `CSRF_ENABLED=false`): only the name is read. In a source file you include, cross-origin access allowed from any site, and a file that declares routes (FastAPI, Flask or Express style) and names no authentication, session or permission check. The route check is a prompt to look: protection is often applied where the routes are mounted, which this check cannot see. A clean result means only that these rules found nothing in the selected files. It does not establish security or compliance.
 
 ## Workspace compatibility
 
@@ -245,7 +245,9 @@ only.
 - **Read tools:** `workspace_info`, `search`, `list_records`, `get_record`, `my_work`,
   `list_projects`, `project_status`, `project_questions` (the questions that shape a project's
   checklist, with every choice), `list_checklist`, `get_checklist_action` (an action with
-  the brief written for an agent), `waiting_for_a_person` (answers, proposals, diagrams and
+  the brief written for an agent, what is still missing on it and how earlier proposals for it
+  were answered), `past_proposals` (checklist proposals a person accepted or dismissed, with
+  the note they left for the agent), `waiting_for_a_person` (answers, proposals, diagrams and
   records an agent created that nobody has checked, each with its link), `document_templates` and `questionnaire_questions`.
 - **Draft tools:** every one leaves a draft for a person.
   - `propose_project_answers` answers a project's questions from what the agent sees in the
@@ -255,6 +257,11 @@ only.
     what is still missing and evidence. The action does not change: a person accepts or
     dismisses the proposal in the workspace. With anything missing it is saved as in progress
     and shown as incomplete.
+  - `propose_checklist_update` can suggest a day to look at the action again (`check_again_on`,
+    `check_again_note`) for a fix that must be watched before it counts; it becomes the
+    action's follow-up only when a person accepts the proposal.
+  - `add_evidence_link` can mark a link as a code change (`code_change`: `open`, `merged` or
+    `released`). grcHero never opens the link, so the state is shown as stated, not checked.
   - `propose_checklist_action` proposes an action the project's checklist is missing (a title,
     what to do, why and what done looks like). A person adds it, and it then counts like any
     action, or dismisses it.

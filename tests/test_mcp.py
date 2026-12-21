@@ -118,6 +118,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                     "evidence_records": [],
                     "reviewed_at": None,
                     "proposal": STATE.get("proposal"),
+                    "gaps": STATE.get("gaps", []),
+                    "follow_up_on": STATE.get("follow_up_on"),
+                    "record_count": 2,
                     "storage_key": "tenant/private/key",
                 }
                 done = {**item, "key": "backup.restore", "status": "implemented"}
@@ -188,7 +191,8 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 }
                 return respond(self, 201, report)
             if path == f"/api/v1/projects/{PROJECT}/checklist-proposals":
-                return respond(self, 200, [STATE["proposal"]] if STATE.get("proposal") else [])
+                listed = [STATE["proposal"]] if STATE.get("proposal") else []
+                return respond(self, 200, listed + STATE.get("answered", []))
             if path == "/api/v1/diagram-proposals" and method == "POST":
                 return respond(
                     self, 201, {"id": "d1", "name": body["name"], "components": 3, "left_out": 0}
@@ -365,7 +369,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 33
+    assert len(tools) == 34
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -411,6 +415,7 @@ def test_read_only_offers_no_drafts(workspace) -> None:
         "list_checklist",
         "get_checklist_action",
         "waiting_for_a_person",
+        "past_proposals",
         "document_templates",
         "finding_people",
     }
@@ -555,7 +560,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 33
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 34
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -617,6 +622,77 @@ def test_the_checklist_is_read_and_an_update_is_only_ever_proposed(workspace) ->
     assert f"finding={FINDING}" in waiting["records_not_checked"][0]["open_in_workspace"]
     assert "not an action key" in replies[5]["result"]["content"][0]["text"]
     assert "Name a project" in replies[6]["result"]["content"][0]["text"]
+
+
+def test_an_agent_reads_what_is_missing_and_how_its_proposals_were_answered(workspace) -> None:
+    STATE["gaps"] = [
+        {"text": "Switch to enforce mode", "status": "open", "created_at": "2026-12-20T10:00:00Z"},
+        {"text": "Old gap", "status": "done", "created_at": "2026-12-01T10:00:00Z"},
+    ]
+    STATE["follow_up_on"] = "2026-12-28"
+    STATE["answered"] = [
+        {
+            "item_key": ACTION,
+            "status": "dismissed",
+            "decision_note": "Wrong service: this is the API.",
+            "decided_at": "2026-12-20T09:00:00Z",
+            "proposed_status": "implemented",
+            "note": "Done.",
+            "done": ["Set it"],
+            "missing": [],
+            "written_by": "Claude Code",
+            "created_at": "2026-12-19T09:00:00Z",
+        },
+        {"item_key": "backup.restore", "status": "accepted", "decision_note": ""},
+        {"item_key": ACTION, "status": "superseded"},
+    ]
+    update = {"action": ACTION, "status": "in_progress", "project": PROJECT}
+    link = {"name": "Fix", "url": "https://example.test/pull/12", "project": PROJECT}
+    replies = session(
+        False,
+        initialize(),
+        call(2, "get_checklist_action", {"action": ACTION, "project": PROJECT}),
+        call(3, "past_proposals", {"project": PROJECT}),
+        call(4, "past_proposals", {"project": PROJECT, "action": ACTION}),
+        call(
+            5,
+            "propose_checklist_update",
+            {
+                **update,
+                "done": ["Header set in log mode"],
+                "check_again_on": "2026-12-28",
+                "check_again_note": "A week of clean logs",
+            },
+        ),
+        call(6, "add_evidence_link", {**link, "code_change": "merged"}),
+        call(7, "propose_checklist_update", {**update, "check_again_note": "x"}),
+        call(8, "add_evidence_link", {**link, "code_change": "ok"}),
+    )
+    action = data(replies[1]["result"])
+    assert [gap["text"] for gap in action["open_gaps"]] == ["Switch to enforce mode"]
+    assert action["check_again_on"] == "2026-12-28" and action["related_records"] == 2
+    [answered] = action["answered_proposals"]
+    assert (answered["answer"], answered["reviewer_note"]) == (
+        "dismissed",
+        "Wrong service: this is the API.",
+    )
+    everything = data(replies[2]["result"])["proposals"]
+    # Replaced proposals are not answers; an empty note is no note.
+    assert [(row["action"], row["answer"]) for row in everything] == [
+        (ACTION, "dismissed"),
+        ("backup.restore", "accepted"),
+    ]
+    assert everything[1]["reviewer_note"] is None
+    assert len(data(replies[3]["result"])["proposals"]) == 1
+    sent = next(r for r in SEEN if r["path"].endswith("/proposals") and r["method"] == "POST")
+    assert sent["body"]["follow_up_on"] == "2026-12-28"
+    assert sent["body"]["follow_up_note"] == "A week of clean logs"
+    links = [r for r in SEEN if r["path"] == "/api/v1/evidence" and r["method"] == "POST"]
+    assert [r["body"]["change_state"] for r in links] == ["merged"]
+    assert "as stated" in data(replies[5]["result"])["status"]
+    # A note without a day and an unknown state are refused before anything is sent.
+    assert "check_again_on" in str(replies[6])
+    assert "error" in replies[7] or replies[7]["result"].get("isError")
 
 
 def test_work_on_a_finding_is_only_ever_reported(workspace) -> None:

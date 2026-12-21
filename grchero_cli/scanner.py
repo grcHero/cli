@@ -53,21 +53,70 @@ RULE_AREAS = {
     "literal-credential": "secrets",
     "dynamic-evaluation": "code",
     "production-debug": "configuration",
+    "security-switch-off": "configuration",
     "workflow-write-all": "ci",
     "workflow-pull-request-target": "ci",
     "docker-user-review": "container",
+    "routes-auth-review": "api",
+    "cors-any-origin": "api",
 }
+# The rules a report was made with. A report keeps the version it was written under, so one
+# from an earlier CLI is still read with the rules that existed then.
+RULES_VERSION = "2026.2"
+RULES_VERSIONS = ("2026.1", "2026.2")
+ADDED_IN = {
+    "security-switch-off": "2026.2",
+    "routes-auth-review": "2026.2",
+    "cors-any-origin": "2026.2",
+}
+ENV_SUFFIXES = (".env", ".env.production", ".env.prod", ".env.local")
+
+# A route declared in a source file: FastAPI and Flask decorators, Express-style calls.
+ROUTE = re.compile(
+    r"^\s*(?:@\w+(?:\.\w+)*\.(?:get|post|put|patch|delete|route|api_route)\s*\("
+    r"|(?:app|router|api|server)\.(?:get|post|put|patch|delete|all)\s*\(\s*['\"`]/)",
+    re.I,
+)
+# Any sign that the file knows about authentication. Its absence is a prompt to look, never
+# proof: protection is often applied where the routes are mounted.
+AUTH_HINT = re.compile(
+    r"auth|login_required|current_user|permission|jwt|session|verify_?token|api_?key|"
+    r"require_|guard|protect|credential|oauth|bearer",
+    re.I,
+)
+CORS_ANY = re.compile(
+    r"allow_origins\s*=\s*\[\s*['\"]\*['\"]"
+    r"|Access-Control-Allow-Origin['\"]?\s*[:,]\s*['\"]\*['\"]"
+    r"|\borigin\s*:\s*['\"]\*['\"]"
+    r"|CORS_ALLOW_ALL_ORIGINS\s*=\s*True",
+    re.I,
+)
+# A variable whose name says a protection is switched off, by name alone.
+SWITCH_OFF_NAME = re.compile(
+    r"^(?:DISABLE|SKIP|BYPASS|NO|IGNORE)_?"
+    r"(?:AUTH|AUTHENTICATION|AUTHORIZATION|CSRF|TLS|SSL|CERT|VERIFY|SIGNATURE|SECURITY)\w*$",
+    re.I,
+)
+SWITCH_ON_NAME = re.compile(
+    r"^\w*(?:AUTH|AUTHENTICATION|CSRF|TLS_VERIFY|SSL_VERIFY|VERIFY_SSL|VERIFY_TLS|"
+    r"SIGNATURE_CHECK|WEBHOOK_VERIFY)\w*_?(?:ENABLED|REQUIRED|ENFORCED)$",
+    re.I,
+)
+TRUTHY = re.compile(r"^(?:true|1|yes|on)$", re.I)
+FALSY = re.compile(r"^(?:false|0|no|off)$", re.I)
 
 
 def applicable_rule_ids(
-    paths: Sequence[str], enabled_areas: Sequence[str] | None = None
+    paths: Sequence[str],
+    enabled_areas: Sequence[str] | None = None,
+    rules_version: str = RULES_VERSION,
 ) -> tuple[str, ...]:
     areas = set(enabled_areas) if enabled_areas is not None else set(RULE_AREAS.values())
     applicable: set[str] = set()
     for path in paths:
         lower = path.replace("\\", "/").lower()
-        if lower.endswith((".env", ".env.production", ".env.prod", ".env.local")):
-            applicable.add("secret-in-env")
+        if lower.endswith(ENV_SUFFIXES):
+            applicable.update(("secret-in-env", "security-switch-off"))
         if lower.endswith((".env.production", ".env.prod")):
             applicable.add("production-debug")
         if lower.endswith((".yml", ".yaml")) and ".github/workflows/" in f"/{lower}":
@@ -75,8 +124,21 @@ def applicable_rule_ids(
         if is_dockerfile(lower):
             applicable.add("docker-user-review")
         if lower.endswith(SOURCE_SUFFIXES):
-            applicable.update(("literal-credential", "dynamic-evaluation"))
-    return tuple(sorted(rule for rule in applicable if RULE_AREAS[rule] in areas))
+            applicable.update(
+                (
+                    "literal-credential",
+                    "dynamic-evaluation",
+                    "routes-auth-review",
+                    "cors-any-origin",
+                )
+            )
+    return tuple(
+        sorted(
+            rule
+            for rule in applicable
+            if RULE_AREAS[rule] in areas and ADDED_IN.get(rule, "2026.1") <= rules_version
+        )
+    )
 
 
 def inspect_files(
@@ -88,7 +150,45 @@ def inspect_files(
         lower_path = path.lower()
         digest = hashlib.sha256(file.content.encode("utf-8")).hexdigest()
         lines = file.content.splitlines()
+        routes: list[int] = []
         for number, line in enumerate(lines, 1):
+            if lower_path.endswith(SOURCE_SUFFIXES) and not line.lstrip().startswith(
+                ("#", "//", "*")
+            ):
+                if ROUTE.match(line):
+                    routes.append(number)
+                if CORS_ANY.search(line):
+                    findings.append(
+                        Observation(
+                            "cors-any-origin",
+                            "Cross-origin requests allowed from any site",
+                            "medium",
+                            path,
+                            number,
+                            "This line allows cross-origin requests from every origin.",
+                            "List the origins that need access. Never combine any-origin access with cookies or other credentials.",
+                            digest,
+                        )
+                    )
+            if lower_path.endswith(ENV_SUFFIXES):
+                switch = ASSIGNMENT.match(line)
+                if switch:
+                    name, value = switch.group(1), switch.group(2).strip().strip("'\"")
+                    if (SWITCH_OFF_NAME.match(name) and TRUTHY.match(value)) or (
+                        SWITCH_ON_NAME.match(name) and FALSY.match(value)
+                    ):
+                        findings.append(
+                            Observation(
+                                "security-switch-off",
+                                "A setting appears to switch a protection off",
+                                "medium",
+                                path,
+                                number,
+                                f"{name} is set in a way its name suggests turns a protection off. Only the name was read.",
+                                "Confirm what this setting does. If it disables a protection, keep it out of production and record why it exists.",
+                                digest,
+                            )
+                        )
             if lower_path.endswith(SOURCE_SUFFIXES) and not line.lstrip().startswith(
                 ("#", "//", "*")
             ):
@@ -119,7 +219,7 @@ def inspect_files(
                             digest,
                         )
                     )
-            if lower_path.endswith((".env", ".env.production", ".env.prod", ".env.local")):
+            if lower_path.endswith(ENV_SUFFIXES):
                 match = ASSIGNMENT.match(line)
                 if match and SECRET_NAME.search(match.group(1)):
                     value = match.group(2).strip().strip("'\"")
@@ -178,6 +278,20 @@ def inspect_files(
                         digest,
                     )
                 )
+        if routes and not AUTH_HINT.search(file.content):
+            count = len(routes)
+            findings.append(
+                Observation(
+                    "routes-auth-review",
+                    "Routes with no authentication reference in this file",
+                    "low",
+                    path,
+                    routes[0],
+                    f"This file declares {count} route{'s' if count != 1 else ''} and names no authentication, session or permission check. Protection may be applied where the routes are mounted.",
+                    "Confirm each route is meant to be public, or that authentication is enforced before requests reach this file.",
+                    digest,
+                )
+            )
         if (
             is_dockerfile(lower_path)
             and re.search(r"(?im)^\s*FROM\s+", file.content)

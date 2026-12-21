@@ -122,6 +122,49 @@ def test_default_scope_is_private_and_rules_match_selected_files(tmp_path: Path)
     )
 
 
+def test_routes_cross_origin_access_and_switches_are_reviewed_when_selected() -> None:
+    routes = LocalFile(
+        "api/payouts.py",
+        "router = APIRouter()\n@router.get('/payouts')\ndef payouts(): ...\n"
+        "@router.post('/payouts')\ndef pay(): ...\n"
+        "app.add_middleware(CORSMiddleware, allow_origins=['*'])\n",
+    )
+    guarded = LocalFile(
+        "api/me.py", "@router.get('/me')\ndef me(user=Depends(current_user)): ...\n"
+    )
+    express = LocalFile(
+        "server.ts", "app.get('/health', handler)\n// app.use(cors({ origin: '*' }))\n"
+    )
+    env = LocalFile(
+        ".env.production",
+        "DISABLE_AUTH=true\nCSRF_ENABLED=false\nAUTH_ENABLED=true\nNO_COLOR=1\nSKIP_TLS_VERIFY=0\n",
+    )
+    found = [
+        (item.rule_id, item.path, item.line)
+        for item in inspect_files([routes, guarded, express, env])
+    ]
+    assert found == [
+        ("security-switch-off", ".env.production", 1),
+        ("security-switch-off", ".env.production", 2),
+        ("cors-any-origin", "api/payouts.py", 6),
+        ("routes-auth-review", "api/payouts.py", 2),
+        ("routes-auth-review", "server.ts", 1),
+    ]
+    review = next(i for i in inspect_files([routes]) if i.rule_id == "routes-auth-review")
+    # A prompt to look, never a verdict; a setting is reported by name, never by value.
+    assert "2 routes" in review.observation and "may be applied" in review.observation
+    switch = inspect_files([env])[0]
+    assert "DISABLE_AUTH" in switch.observation and "true" not in switch.observation.lower()
+    # A report written under the earlier rules is still read with those rules.
+    paths = ["api/payouts.py", ".env.production"]
+    assert set(applicable_rule_ids(paths)) - set(applicable_rule_ids(paths, None, "2026.1")) == {
+        "security-switch-off",
+        "cors-any-origin",
+        "routes-auth-review",
+    }
+    assert inspect_files([routes], ["secrets"]) == []
+
+
 def test_explicit_secret_scope_threshold_and_saved_report(tmp_path: Path) -> None:
     (tmp_path / ".env.production").write_text(
         "API_KEY=private-test-value\nDEBUG=true\n", encoding="utf-8"
