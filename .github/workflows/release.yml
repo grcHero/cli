@@ -12,9 +12,11 @@ permissions:
 jobs:
   native:
     strategy:
+      fail-fast: false
       matrix:
         # Ubuntu 22.04 keeps the Linux program compatible with older glibc.
-        os: [ubuntu-22.04, macos-13, macos-14, windows-latest]
+        # macos-15-intel is the Intel Mac; macos-latest is Apple Silicon.
+        os: [ubuntu-22.04, macos-15-intel, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
