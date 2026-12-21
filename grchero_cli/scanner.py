@@ -57,8 +57,8 @@ RULE_AREAS = {
     "workflow-write-all": "ci",
     "workflow-pull-request-target": "ci",
     "docker-user-review": "container",
-    "routes-auth-review": "api",
-    "cors-any-origin": "api",
+    "routes-auth-review": "code",
+    "cors-any-origin": "code",
 }
 # The rules a report was made with. A report keeps the version it was written under, so one
 # from an earlier CLI is still read with the rules that existed then.

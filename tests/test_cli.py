@@ -163,6 +163,7 @@ def test_routes_cross_origin_access_and_switches_are_reviewed_when_selected() ->
         "routes-auth-review",
     }
     assert inspect_files([routes], ["secrets"]) == []
+    assert len(inspect_files([routes], ["code"])) == 2
 
 
 def test_explicit_secret_scope_threshold_and_saved_report(tmp_path: Path) -> None:
