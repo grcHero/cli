@@ -237,9 +237,9 @@ over the Model Context Protocol on standard input and output. It uses your CLI s
 In Claude Code: `claude mcp add grchero -- grchero mcp`. Add `--read-only` to offer read tools
 only.
 
-- **Off until allowed.** An owner or admin sets "AI agents connected through MCP" in workspace
-  Settings, AI agents, to read only or read and draft. Every request names the agent, for the
-  audit log.
+- **Your workspace decides.** Agents may read and draft by default. An owner or admin can set
+  "AI agents connected through MCP" in workspace Settings, AI agents, to off, read only or read
+  and draft. Every request names the agent, for the audit log.
 - **Choose the project.** `grchero project use "Payments API"` sets the project the agent works
   in; each tool also takes `project`.
 - **Read tools:** `workspace_info`, `search`, `list_records`, `get_record`, `my_work`,
