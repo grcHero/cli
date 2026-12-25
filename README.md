@@ -257,6 +257,8 @@ only.
     what is still missing and evidence. The action does not change: a person accepts or
     dismisses the proposal in the workspace. With anything missing it is saved as in progress
     and shown as incomplete.
+  - Its answer, like `project_status`, suggests a next step where one is plain, such as the
+    next open action or a project without assets. It never asks for incidents, risks or findings.
   - `propose_checklist_update` can suggest a day to look at the action again (`check_again_on`,
     `check_again_note`) for a fix that must be watched before it counts; it becomes the
     action's follow-up only when a person accepts the proposal.
@@ -288,8 +290,19 @@ only.
   - `draft_finding`, `draft_risk`, `draft_asset`, `draft_control`, `draft_vendor`,
     `draft_change_record`, `draft_exception` and `draft_document` (from a guided template).
     grcHero marks each as written by an agent until a person checks it.
-  - `draft_incident` records something observed as a detected incident. A person triages it
-    and leads the response; the tool cannot progress or close it.
+  - `draft_incident` records something observed as a detected incident, with when it happened,
+    the assets it affects, related incidents and evidence. A person triages it and leads the
+    response; the tool cannot progress or close it.
+  - `draft_records` drafts up to 25 assets or incidents in one call, for example from a folder
+    of files, and answers for each one. A likely duplicate (the same name, or the same source
+    file) is held back rather than saved, so the agent can compare first; `draft_asset` and
+    `draft_incident` do the same.
+  - `update_draft` corrects or adds to an asset or incident an agent drafted for the same
+    person, only while nobody has checked or changed it and, for an incident, before the
+    response starts. Every change is in the audit log.
+  - Drafts of records and documents take `source_file` and `source_sha256`: the name of the file a record
+    comes from and its fingerprint. Only those are sent, never the file, and grcHero shows them
+    as stated by the agent.
   - `draft_questionnaire_answer` saves an answer marked AI-assisted. grcHero refuses it over
     an answer a person wrote, and while the questionnaire is with a reviewer or was accepted.
 - **No decisions.** There is no tool to accept, approve, review, close, publish, delete or

@@ -35,7 +35,10 @@ each request in MCP 2026-07-28), and never waits for a browser confirmation. No 
 administers, deletes, reads a local file or takes an address to send data to. Every draft tool
 leaves something a person must accept: a checklist action is only ever proposed
 (`POST .../proposals`), a diagram only proposed (`POST /diagram-proposals`), and records are
-created as drafts or open. Every request a tool sends must be listed in grcHero's
+created as drafts or open. `update_draft` changes only an asset or incident an agent drafted for
+the same person and nobody has checked; grcHero enforces that, so never work around a refusal.
+A source file is a name and a fingerprint the agent states, never a path outside the project and
+never the file. Every request a tool sends must be listed in grcHero's
 `backend/app/agent_access/rules.py` (`MCP_REQUESTS`), or grcHero refuses it. Arguments are
 checked against the tool's schema before anything is sent; every result is marked as untrusted
 data with `<` escaped, secret-looking fields are left out and the size limits stay. HTTP

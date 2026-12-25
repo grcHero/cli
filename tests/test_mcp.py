@@ -198,7 +198,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                     self, 201, {"id": "d1", "name": body["name"], "components": 3, "left_out": 0}
                 )
             if path == "/api/v1/diagram-proposals":
-                return respond(self, 200, [])
+                return respond(self, 200, STATE.get("diagram_proposals", []))
+            if path == "/api/v1/diagrams":
+                return respond(self, 200, [{"id": "g1", "name": "Live", "preview_nodes": []}])
             if path == "/api/v1/agent-drafts":
                 drafts = [
                     {
@@ -226,10 +228,28 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 return respond(self, 201, {"id": EVIDENCE, "name": "Agent report"})
             if path == "/api/v1/evidence" and method == "POST":
                 return respond(self, 201, {**body, "id": EVIDENCE})
-            if path == "/api/v1/assets" and method == "POST":
-                return respond(self, 201, {**body, "id": "a1"})
-            if path == f"/api/v1/projects/{PROJECT}/assets/a1" and method == "PUT":
-                return respond(self, 200, {})
+            if path.startswith("/api/v1/agent-drafts/") and path.endswith("/batch"):
+                name = "name" if "/assets/" in path else "title"
+                rows = []
+                for number, item in enumerate(body["items"], 1):
+                    row = {"title": item[name], "id": None, "reason": "", "duplicates": []}
+                    if item[name] == "Known" and not item.get("not_a_duplicate"):
+                        match = {"id": FINDING, "title": "known", "because": "same_name"}
+                        row |= {"result": "held_back", "duplicates": [match]}
+                    elif item[name] == "Refused":
+                        row |= {"result": "refused", "reason": "That asset was not found."}
+                    else:
+                        row |= {"result": "created", "id": f"n{number}"}
+                    rows.append(row)
+                results = [row["result"] for row in rows]
+                counts = {key: results.count(key) for key in ("created", "held_back", "refused")}
+                return respond(self, 200, {**counts, "items": rows})
+            if path.startswith("/api/v1/agent-drafts/") and method == "PATCH":
+                return respond(self, 200, {"id": ASSET, "changed": sorted(body)})
+            if path.startswith("/api/v1/agent-drafts/") and path.endswith("/source"):
+                if STATE.get("no_source"):
+                    return respond(self, 409, {"error": {"code": "x", "message": "Named before."}})
+                return respond(self, 204, None)
             if path == "/api/v1/organizations/current/agent-policy":
                 return respond(self, 200, {"cli": "write", "mcp": "write"})
             if path == "/api/v1/organizations/current":
@@ -286,6 +306,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
         def do_POST(self):  # noqa: N802
             self.answer("POST")
+
+        def do_PATCH(self) -> None:
+            self.answer("PATCH")
 
         def do_PUT(self):  # noqa: N802
             self.answer("PUT")
@@ -369,7 +392,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 34
+    assert len(tools) == 36
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -560,7 +583,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 34
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 36
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -975,10 +998,12 @@ def test_diagrams_assets_and_documents_are_left_as_drafts(workspace) -> None:
     )
     assert "only when a person opens it" in data(replies[1]["result"])["result"]
     asset = data(replies[2]["result"])
-    assert asset["id"] == "a1" and asset["lifecycle_status"] == "active"
-    assert [r["path"] for r in SEEN if r["method"] == "PUT"] == [
-        f"/api/v1/projects/{PROJECT}/assets/a1"
-    ]
+    assert asset["id"] == "n1" and asset["saved"] is True
+    # One request: grcHero compares it with what it holds and puts it in the project.
+    [sent] = [r for r in SEEN if "/agent-drafts/" in r["path"]]
+    assert (sent["method"], sent["path"]) == ("POST", "/api/v1/agent-drafts/assets/batch")
+    assert sent["body"]["project_id"] == PROJECT
+    assert sent["body"]["items"][0]["lifecycle_status"] == "active"
     assert [t["slug"] for t in data(replies[3]["result"])] == ["access-policy"]
     assert data(replies[4]["result"])["schema_version"] == 2
     drafted = next(r for r in SEEN if r["path"].endswith("/guided/access-policy"))
@@ -1056,7 +1081,7 @@ def test_vendors_incidents_and_questionnaire_answers_are_drafts(workspace) -> No
     vendor = data(replies[1]["result"])
     assert vendor["id"] == "v1" and vendor["criticality"] == "medium"
     incident = data(replies[2]["result"])
-    assert incident["status"] == "detected" and "person leads" in incident["result"]
+    assert incident["saved"] is True and "person leads" in incident["result"]
     # The incident tool has no way to send any other status.
     assert (
         "status"
@@ -1081,6 +1106,149 @@ def test_vendors_incidents_and_questionnaire_answers_are_drafts(workspace) -> No
     assert sent[1]["expected_updated_at"] == "2026-11-19T09:00:00Z"
     refusal = replies[6]["result"]
     assert refusal["isError"] and "Leave a draft for a person" in refusal["content"][0]["text"]
+
+
+INCIDENTS = "/api/v1/agent-drafts/incidents/batch"
+
+
+def test_a_folder_of_incidents_is_drafted_in_one_call(workspace) -> None:
+    records = [
+        {
+            "title": "Port scan",
+            "severity": "low",
+            "happened_at": "2026-03-04T09:30:00Z",
+            "affected_assets": [ASSET],
+            "source_file": "docs/incidents/1.md",
+            "source_sha256": "AB" * 32,
+        },
+        {"title": "Known", "severity": "high"},
+        {"title": "Refused", "severity": "high"},
+    ]
+    [_, reply] = session(
+        False,
+        initialize(),
+        call(2, "draft_records", {"kind": "incidents", "records": records, "project": PROJECT}),
+    )
+    answer = data(reply["result"])
+    assert answer["counts"] == {"created": 1, "held_back": 1, "refused": 1}
+    created, held, refused = answer["items"]
+    assert "incident=n1" in created["open_in_workspace"]
+    assert held["may_be_the_same_as"][0]["because"] == "same name" and "id" not in held
+    assert refused["reason"] == "That asset was not found."
+    assert "not_a_duplicate" in answer["next"]
+    [sent] = [r["body"] for r in SEEN if r["path"] == INCIDENTS]
+    assert sent["items"][0] == {
+        "title": "Port scan",
+        "description": "",
+        "severity": "low",
+        "occurred_at": "2026-03-04T09:30:00Z",
+        "asset_ids": [ASSET],
+        "source": {"name": "docs/incidents/1.md", "sha256": "ab" * 32},
+    }
+
+
+def test_one_bad_record_stops_a_batch_before_anything_is_sent(workspace) -> None:
+    good = {"title": "Fine", "severity": "low"}
+    key = "ghp_" + "a1" * 20
+    for bad, words in (
+        ({"title": "No severity"}, "Record 2: Invalid arguments: missing severity"),
+        ({**good, "name": "x"}, "unknown name"),
+        ({**good, "project": "none"}, "beside `records`"),
+        ({**good, "description": f"The key was {key}"}, "key or token"),
+        ({**good, "source_file": "/home/me/notes.md"}, "relative to the project"),
+        ({**good, "source_sha256": "ab" * 32}, "source_file"),
+        ({**good, "related_incidents": ["nope"]}, "related_incidents"),
+    ):
+        arguments = {"kind": "incidents", "records": [good, bad]}
+        [_, reply] = session(False, initialize(), call(2, "draft_records", arguments))
+        text = reply["result"]["content"][0]["text"]
+        assert reply["result"]["isError"] and words in text and "Nothing was saved" in text, text
+        assert key not in text
+    assert not [r for r in SEEN if r["method"] != "GET"]
+
+
+def test_a_likely_duplicate_is_not_saved_until_the_agent_says_it_is_another(workspace) -> None:
+    known = {"title": "Known", "severity": "low"}
+    [_, held, again] = session(
+        False,
+        initialize(),
+        call(2, "draft_incident", known),
+        call(3, "draft_incident", {**known, "not_a_duplicate": True}),
+    )
+    first = data(held["result"])
+    assert first["saved"] is False and first["may_be_the_same_as"][0]["id"] == FINDING
+    assert data(again["result"])["saved"] is True
+
+
+def test_an_agent_corrects_its_own_draft(workspace) -> None:
+    [_, changed, wrong, empty] = session(
+        False,
+        initialize(),
+        call(
+            2,
+            "update_draft",
+            {
+                "kind": "incidents",
+                "id": FINDING,
+                "description": "From 203.0.113.7",
+                "related_incidents": [ASSET],
+                "remove_links": [EVIDENCE],
+            },
+        ),
+        call(3, "update_draft", {"kind": "assets", "id": ASSET, "severity": "low"}),
+        call(4, "update_draft", {"kind": "assets", "id": ASSET}),
+    )
+    assert "still a draft" in data(changed["result"])["result"]
+    [sent] = [r for r in SEEN if r["method"] == "PATCH"]
+    assert sent["path"] == f"/api/v1/agent-drafts/incidents/{FINDING}"
+    assert sent["body"] == {
+        "description": "From 203.0.113.7",
+        "add_related_incident_ids": [ASSET],
+        "remove_ids": [EVIDENCE],
+    }
+    assert "has no severity" in wrong["result"]["content"][0]["text"]
+    assert "Say what to change" in empty["result"]["content"][0]["text"]
+
+
+def test_other_drafts_name_their_source_file_and_are_kept_without_it(workspace) -> None:
+    vendor = {"name": "Mailer Inc", "source_file": "docs/vendors.md"}
+    [_, named] = session(False, initialize(), call(2, "draft_vendor", vendor))
+    assert data(named["result"])["source_file"] == "docs/vendors.md"
+    [sent] = [r for r in SEEN if r["path"].endswith("/source")]
+    assert sent["path"] == "/api/v1/agent-drafts/vendors/v1/source"
+    assert sent["body"] == {"name": "docs/vendors.md"}
+    STATE["no_source"] = True
+    [_, kept] = session(False, initialize(), call(2, "draft_vendor", vendor))
+    answer = data(kept["result"])
+    assert answer["id"] == "v1" and "saved without its source file" in answer["source_file"]
+
+
+def test_diagram_drafts_are_listed_with_the_diagrams(workspace) -> None:
+    STATE["diagram_proposals"] = [{"id": "d9", "name": "Flow", "written_by": "Claude"}]
+    [_, reply] = session(
+        False, initialize(), call(2, "list_records", {"kind": "diagrams", "project": PROJECT})
+    )
+    waiting, live = data(reply["result"])
+    assert waiting["name"] == "Flow" and "waiting for a person" in waiting["status"]
+    assert "draft=d9" in waiting["open_in_workspace"]
+    assert live["name"] == "Live"
+
+
+def test_a_next_step_is_suggested_but_never_an_incident() -> None:
+    checklist = {
+        "items": [
+            {"key": "a", "status": "not_started", "priority": "later", "title": "A"},
+            {"key": "b", "status": "not_started", "priority": "now", "title": "B"},
+            {"key": "c", "status": "not_started", "proposal": {"id": "p"}},
+            {"key": "d", "status": "implemented"},
+        ]
+    }
+    steps = mcp._next_steps({"checklist": checklist}, {"asset_count": 0})
+    assert "2 checklist actions" in steps[0] and "next: b (B)" in steps[0]
+    assert "no assets" in steps[1]
+    assert not any(word in " ".join(steps) for word in ("incident", "risk", "finding"))
+    assert "next: a" in mcp._next_steps({"checklist": checklist}, {"asset_count": 2}, "b")[0]
+    assert "project_questions" in mcp._next_steps({}, {"asset_count": 3})[0]
 
 
 def test_arguments_are_checked_before_anything_is_sent(workspace) -> None:
