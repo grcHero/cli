@@ -240,6 +240,10 @@ only.
 - **Your workspace decides.** Agents may read and draft by default. An owner or admin can set
   "AI agents connected through MCP" in workspace Settings, AI agents, to off, read only or read
   and draft. Every request names the agent, for the audit log.
+- **New tools.** When grcHero has new tools for agents, a tool result ends with a short note so
+  the agent can tell you: at most one a day. Locally it says a newer `grchero` is available; on
+  the hosted connector it says to refresh or reconnect the app. Nothing updates by itself. A
+  version of `grchero` before 0.15.0 cannot show it.
 - **Choose the project.** `grchero project use "Payments API"` sets the project the agent works
   in; each tool also takes `project`.
 - **Read tools:** `workspace_info`, `search`, `list_records`, `get_record`, `my_work`,
@@ -294,19 +298,25 @@ only.
     the assets it affects, related incidents and evidence. A person triages it and leads the
     response; the tool cannot progress or close it.
   - `draft_records` drafts up to 25 assets or incidents in one call, for example from a folder
-    of files, and answers for each one. A likely duplicate (the same name, or the same source
-    file) is held back rather than saved, so the agent can compare first; `draft_asset` and
+    of files, and answers for each one. A likely duplicate (the same name, the same source file or,
+    for incidents, the same incident number in the title) is held back rather than saved, so the agent can compare first; `draft_asset` and
     `draft_incident` do the same.
   - `update_draft` corrects or adds to an asset or incident an agent drafted for the same
     person, only while nobody has checked or changed it and, for an incident, before the
-    response starts. Every change is in the audit log.
+    response starts. It can also name the draft's source file, once. Every change is in the
+    audit log, and an incident's activity shows what changed.
+  - `happened_at` takes a time with a timezone, or only the day (`2026-03-04`) when the time is
+    not known.
+  - `withdraw_evidence` takes back a file, report or link an agent added for the same person by
+    mistake, only while nobody has checked it and nothing uses it. The history keeps that it was
+    withdrawn. It is the only thing an agent can remove.
   - Drafts of records and documents take `source_file` and `source_sha256`: the name of the file a record
     comes from and its fingerprint. Only those are sent, never the file, and grcHero shows them
     as stated by the agent.
   - `draft_questionnaire_answer` saves an answer marked AI-assisted. grcHero refuses it over
     an answer a person wrote, and while the questionnaire is with a reviewer or was accepted.
-- **No decisions.** There is no tool to accept, approve, review, close, publish, delete or
-  administer: each record carries an `open_in_workspace` link for the person who decides.
+- **No decisions.** There is no tool to accept, approve, review, close, publish or
+  administer, and none to delete your records: each record carries an `open_in_workspace` link for the person who decides.
 - **No local files.** No tool reads a file from your computer or takes a path. An agent adds a
   file only by sending its contents to `add_evidence_file`, so the agent's own file
   permissions decide what it can read; `grchero evidence add FILE` stays the way to add a file

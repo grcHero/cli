@@ -25,14 +25,17 @@ lists every CLI call in `tests/test_agent_access.py`). Keep exit codes fixed (0 
 usage, 3 waiting for confirmation, 4 not allowed), keep `--json` output as grcHero returns it,
 strip control characters from server text in terminal output, and never prompt outside a
 terminal. Workflow verbs send the record's current version; never retry a refused version.
-`context.json` holds only workspace and project IDs and names.
+`context.json` holds only workspace and project IDs and names, and when an update note was last
+shown.
 Area modules (`commands.py`, `assurance.py`, `operations.py`, `admin.py`) import only from
 `catalog.py`. Never create API tokens from the CLI or print an invitation link or any other
 secret grcHero returns. Review decisions answer the newest submission.
 `grchero mcp` (`grchero_cli/mcp.py`) writes only protocol messages to stdout (everything else
 to stderr), names itself `grchero-mcp/VERSION` with the app's name (from the handshake, or from
 each request in MCP 2026-07-28), and never waits for a browser confirmation. No tool decides,
-administers, deletes, reads a local file or takes an address to send data to. Every draft tool
+administers, reads a local file or takes an address to send data to, and none deletes except
+`withdraw_evidence`, which takes back only unchecked, unused evidence an agent added for the same
+person (grcHero enforces that). Every draft tool
 leaves something a person must accept: a checklist action is only ever proposed
 (`POST .../proposals`), a diagram only proposed (`POST /diagram-proposals`), and records are
 created as drafts or open. `update_draft` changes only an asset or incident an agent drafted for

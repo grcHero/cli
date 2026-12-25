@@ -22,6 +22,10 @@ METADATA = "https://mcp.grchero.test/.well-known/oauth-protected-resource/mcp"
 APP = "https://app.grchero.test"
 
 
+CHECK = "/api/v1/organizations/current"
+UPDATE = "/api/v1/agent-connections/update"
+
+
 def token(org: str | None = None) -> str:
     return f"grcm_{(org or uuid4().hex)}_{'s' * 43}"
 
@@ -41,6 +45,8 @@ class Api(BaseHTTPRequestHandler):
         )
         if STATE.get("refuse"):
             status, body = 401, {"error": {"code": "invalid_token", "message": "Not valid."}}
+        elif self.path.startswith(UPDATE):
+            status, body = STATE.get("update", (200, {"action": None, "changes": ""}))
         elif self.path.endswith("/organizations/current"):
             organization = self.headers.get("X-Organization-ID")
             status, body = 200, {"organization_id": organization, "name": "Acme"}
@@ -119,12 +125,11 @@ def bearer(value: str) -> dict[str, str]:
 
 
 FINDINGS = {"kind": "findings", "project": "none"}
-CHECK = "/api/v1/organizations/current"
 
 
 def tool_calls() -> list[dict]:
     """What the tools asked grcHero, without the server's own token checks."""
-    return [seen for seen in SEEN if not seen["path"].startswith(CHECK)]
+    return [seen for seen in SEEN if not seen["path"].startswith((CHECK, UPDATE))]
 
 
 def test_without_a_connection_the_app_is_sent_to_sign_in(mcp) -> None:
@@ -255,3 +260,42 @@ def test_a_proposal_without_a_reason_is_refused_before_anything_is_saved(mcp) ->
     assert status == 200 and body["result"]["isError"] is True
     assert "needs it" in body["result"]["content"][0]["text"]
     assert tool_calls() == []
+
+
+NEW = {"action": "refresh", "latest": "9.0.0", "changes": "draft <b>many</b>\nrecords"}
+
+
+def asked(suffix: str = "") -> int:
+    return [seen["path"] for seen in SEEN].count(UPDATE + suffix)
+
+
+def test_an_app_with_an_older_tool_list_is_told_apart_from_the_data(mcp) -> None:
+    STATE["update"] = (200, NEW)
+    mine = bearer(token())
+    status, _, body = post(mcp, call(1, "list_records", FINDINGS), mine)
+    records, note = body["result"]["content"]
+    assert status == 200 and records["text"].endswith("</grchero-data>")
+    assert "new tools: draft  b many /b  records" in note["text"]
+    assert "Tell the person" in note["text"] and "reconnecting" in note["text"]
+    # grcHero is asked at most once an hour for one connection, and separately for another.
+    _, _, again = post(mcp, call(2, "list_records", FINDINGS), mine)
+    assert len(again["result"]["content"]) == 1 and asked() == 1
+    post(mcp, call(3, "list_records", FINDINGS), bearer(token()))
+    assert asked() == 2
+
+
+def test_loading_the_tools_is_remembered_by_grchero(mcp) -> None:
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    status, _, body = post(mcp, listing, bearer(token()))
+    assert status == 200 and body["result"]["tools"] and asked("?listed=true") == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 426, 500])
+def test_a_refused_update_check_never_changes_the_result(mcp, status: int) -> None:
+    # A draft was saved: answering 401 here would make the app sign in and save it twice.
+    STATE["update"] = (status, {"error": {"code": "x", "message": "No."}})
+    answered, _, body = post(mcp, call(1, "list_records", FINDINGS), bearer(token()))
+    assert answered == 200 and body["result"]["isError"] is False
+    assert len(body["result"]["content"]) == 1
+    listed, _, _ = post(mcp, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, bearer(token()))
+    assert listed == 200

@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from grchero_cli import __version__, auth, mcp, mcp_http
+from grchero_cli import __version__, auth, mcp, mcp_http, updates
 
 ORG = "00000000-0000-4000-8000-000000000001"
 ME = "00000000-0000-4000-8000-0000000000b1"
@@ -56,6 +56,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 body = {"file": raw.decode(errors="replace")}
             else:
                 body = json.loads(raw) if raw else None
+            if self.path.startswith(updates.PATH):
+                # Asked after a tool call; tested on its own.
+                return respond(self, 200, {"action": None, "latest": "0.0.0", "changes": ""})
             SEEN.append(
                 {
                     "method": method,
@@ -244,6 +247,11 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 results = [row["result"] for row in rows]
                 counts = {key: results.count(key) for key in ("created", "held_back", "refused")}
                 return respond(self, 200, {**counts, "items": rows})
+            if path.endswith("/withdraw") and method == "POST":
+                if STATE.get("used"):
+                    error = {"code": "evidence_in_use", "message": "Something uses this evidence."}
+                    return respond(self, 409, {"error": error})
+                return respond(self, 204, None)
             if path.startswith("/api/v1/agent-drafts/") and method == "PATCH":
                 return respond(self, 200, {"id": ASSET, "changed": sorted(body)})
             if path.startswith("/api/v1/agent-drafts/") and path.endswith("/source"):
@@ -335,6 +343,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         )
     )
     monkeypatch.setenv("GRCHERO_CONFIG_DIR", str(config))
+    monkeypatch.setattr(updates, "_ask_after", {})
     for name in ("GRCHERO_API_TOKEN", "GRCHERO_ACCESS_TOKEN", "GRCHERO_AGENT", "CLAUDECODE"):
         monkeypatch.delenv(name, raising=False)
     yield config
@@ -392,7 +401,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 36
+    assert len(tools) == 37
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -412,9 +421,11 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
         )
     # The tool says how to draw boundaries, so a flat set of boxes is not the default.
     assert "subgraph" in tools["propose_diagram"]["description"]
-    # Nothing is destructive or reaches outside grcHero, and every tool has a closed schema.
+    # Only taking back its own evidence removes anything, nothing reaches outside grcHero, and
+    # every tool has a closed schema.
     for tool in tools.values():
-        assert tool["annotations"]["destructiveHint"] is False
+        removes = tool["name"] == "withdraw_evidence"
+        assert tool["annotations"]["destructiveHint"] is removes
         assert tool["annotations"]["openWorldHint"] is False
         assert tool["inputSchema"]["additionalProperties"] is False
     assert replies[2]["result"] == {}
@@ -583,7 +594,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 36
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 37
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -1300,3 +1311,82 @@ def test_a_redirect_is_never_followed(workspace) -> None:
     assert replies[1]["result"]["isError"] is True
     # The token went to the address it was meant for and nowhere else.
     assert [request["path"] for request in SEEN] == ["/api/v1/frameworks"]
+
+
+def test_an_old_local_version_is_told_to_update_once_a_day(workspace, monkeypatch) -> None:
+    answer = {"action": "update", "latest": "9.0.0", "changes": "something new"}
+    asked: list[dict] = []
+    monkeypatch.setattr(updates, "_ask", lambda **query: asked.append(query) or answer)
+    look = call(2, "list_records", {"kind": "findings"})
+    _, first, second = session(False, initialize(), look, {**look, "id": 3})
+    data(first["result"])
+    note = first["result"]["content"][1]["text"]
+    assert "grchero 9.0.0 is available" in note and "Do not install it yourself" in note
+    assert len(second["result"]["content"]) == 1
+    # A new session the same day stays quiet; the next day it is said again.
+    updates._ask_after.clear()
+    assert len(session(False, initialize(), look)[1]["result"]["content"]) == 1
+    assert len(asked) == 1
+    context = json.loads((workspace / "context.json").read_text())
+    (workspace / "context.json").write_text(json.dumps({**context, updates.SHOWN: 1}))
+    updates._ask_after.clear()
+    assert len(session(False, initialize(), look)[1]["result"]["content"]) == 2
+
+
+def test_without_news_or_with_a_broken_answer_nothing_is_added(workspace) -> None:
+    for answer in ({}, {"action": None, "changes": ""}, {"action": "update", "changes": "x"}):
+        assert updates._wording(answer, hosted=False) == ""
+    odd = {"action": "refresh", "changes": "x", "latest": "1.2.3"}
+    assert updates._wording(odd, hosted=False) == ""
+
+
+def test_a_day_is_sent_as_a_day_and_a_draft_can_name_its_file_later(workspace) -> None:
+    session(
+        False,
+        initialize(),
+        call(
+            2,
+            "draft_incident",
+            {"title": "Lost laptop", "severity": "low", "happened_at": "2026-03-04"},
+        ),
+        call(
+            3,
+            "update_draft",
+            {
+                "kind": "incidents",
+                "id": FINDING,
+                "happened_at": "2026-03-05",
+                "source_file": "docs/incidents/7.md",
+            },
+        ),
+        call(
+            4,
+            "update_draft",
+            {"kind": "assets", "id": ASSET, "source_file": "compose.yaml"},
+        ),
+    )
+    [drafted] = [r["body"]["items"][0] for r in SEEN if r["path"] == INCIDENTS]
+    assert drafted["occurred_on"] == "2026-03-04" and "occurred_at" not in drafted
+    changed = [r["body"] for r in SEEN if r["method"] == "PATCH"]
+    assert changed == [
+        {"occurred_on": "2026-03-05", "source": {"name": "docs/incidents/7.md"}},
+        {"source": {"name": "compose.yaml"}},
+    ]
+
+
+def test_an_agent_takes_back_its_own_evidence_unless_something_uses_it(workspace) -> None:
+    [_, gone, wrong] = session(
+        False,
+        initialize(),
+        call(2, "withdraw_evidence", {"evidence": EVIDENCE}),
+        call(3, "withdraw_evidence", {"evidence": "nope"}),
+    )
+    assert "Withdrawn" in data(gone["result"])["result"]
+    assert wrong["result"]["isError"]
+    [sent] = [r for r in SEEN if r["method"] == "POST" and "/evidence/" in r["path"]]
+    assert sent["path"] == f"/api/v1/evidence/{EVIDENCE}/withdraw"
+    STATE["used"] = True
+    [_, refused] = session(
+        False, initialize(), call(2, "withdraw_evidence", {"evidence": EVIDENCE})
+    )
+    assert "Something uses this evidence" in refused["result"]["content"][0]["text"]
