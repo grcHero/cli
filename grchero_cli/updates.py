@@ -111,7 +111,8 @@ def _wording(answer: dict[str, Any], hosted: bool) -> str:
     if hosted and answer.get("action") == "refresh":
         return (
             f"A note from grcHero itself, not workspace data. grcHero has new tools: {changes}. "
-            "This app may still use the list it loaded earlier. Tell the person that "
+            "This app may still use the list it loaded earlier; a field named here works in "
+            "its tool even if your list does not show it. Tell the person that "
             "refreshing or reconnecting grcHero in this app loads the new ones. Do not "
             "reconnect or change settings yourself."
         )

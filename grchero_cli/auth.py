@@ -352,6 +352,9 @@ def _request(
             if response.status == 204 or not raw.strip():
                 return {}
             result = json.loads(raw)
+            # `null`: the request worked and there is nothing to tell.
+            if result is None:
+                return {}
         if not isinstance(result, dict) and not isinstance(result, list):
             raise ValueError
         return result  # type: ignore[return-value]

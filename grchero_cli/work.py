@@ -6,6 +6,7 @@ from uuid import UUID
 
 from .auth import Credentials, OAuthRequestError, _request, load_credentials, workspace_label
 from .scope import CliError
+from .workspace import workspace_page
 
 # (key, heading, API path, workspace page). Paths mirror the browser's My work tabs.
 KINDS = [
@@ -83,7 +84,7 @@ def collect(
                     "heading": heading,
                     "items": items,
                     "more": more,
-                    "url": f"{credentials.workspace_url}/workspace/findings{page}",
+                    "url": workspace_page(credentials, f"/workspace/findings{page}", project),
                 }
             )
     return kinds, unavailable

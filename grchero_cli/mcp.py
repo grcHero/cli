@@ -272,7 +272,10 @@ def _link(
     if kind == "documents":
         return {**record, "open_in_workspace": _document_page(ws, record, documents)}
     page = KINDS[kind]["page"].format(id=record.get("id", ""))
-    return {**record, "open_in_workspace": ws.page(page)}
+    # Without its own project, a record came from a list of this project or was just saved in it.
+    known = "" if KINDS[kind].get("workspace_wide") else ws.project_id
+    project = record.get("project_id") or known
+    return {**record, "open_in_workspace": ws.record_page(page, project)}
 
 
 def _list(ws: Workspace, kind: str, limit: int) -> list[dict[str, Any]]:
@@ -332,7 +335,38 @@ def get_record(args: dict[str, Any]) -> Any:
         record = ws.get(spec["one"].format(id=wanted))
     else:
         record = find(items_of(ws.get(spec["list"])), wanted, kind.rstrip("s"))
-    return _link(ws, kind, record, _document_pages(ws) if kind == "documents" else None)
+    linked = _link(ws, kind, record, _document_pages(ws) if kind == "documents" else None)
+    return {**linked, **_stored_source(ws, kind, wanted)}
+
+
+# Kinds whose drafts can name the file they come from, by grcHero's name for them.
+SOURCED = {
+    "assets": "assets",
+    "incidents": "incidents",
+    "findings": "findings",
+    "risks": "risks",
+    "controls": "controls",
+    "vendors": "vendors",
+    "documents": "documents",
+    "changes": "change_records",
+    "exceptions": "exceptions",
+}
+
+
+def _stored_source(ws: Workspace, kind: str, ident: str) -> dict[str, Any]:
+    """The source file grcHero stored with a record an agent drafted, so the agent can compare it
+    with what it sent; nothing for a record a person wrote."""
+    if kind not in SOURCED:
+        return {}
+    try:
+        origin = ws.get(f"/agent-drafts/{SOURCED[kind]}/{quote(ident, safe='')}/origin")
+    except CliError as cause:
+        # The record itself was read; missing fields would look like nothing was stored.
+        return {"source_file": f"Could not be read: {cause}"}
+    if not isinstance(origin, dict) or not origin:
+        return {}
+    source = origin.get("source") or {}
+    return {"source_file": source.get("name"), "source_sha256": source.get("sha256")}
 
 
 def search(args: dict[str, Any]) -> Any:
@@ -369,7 +403,7 @@ def my_work(args: dict[str, Any]) -> Any:
 def list_projects(_args: dict[str, Any]) -> Any:
     ws = open_workspace(None, NO_PROJECT)
     return [
-        {**item, "open_in_workspace": ws.page(f"/workspace/projects?project={item.get('id')}")}
+        {**item, "open_in_workspace": ws.record_page("/workspace/projects", item.get("id"))}
         for item in items_of(ws.get("/projects"))
     ]
 
@@ -484,7 +518,11 @@ def _name_source(
     except CliError as cause:
         # The draft itself is saved, so say what is missing rather than fail.
         return {"source_file": f"The draft is saved without its source file: {cause}"}
-    return {"source_file": source["name"]}
+    return _sent_source(source)
+
+
+def _sent_source(source: dict[str, str]) -> dict[str, Any]:
+    return {"source_file": source["name"], "source_sha256": source.get("sha256")}
 
 
 def draft_finding(args: dict[str, Any]) -> Any:
@@ -775,8 +813,11 @@ def _not_checked(ws: Workspace) -> list[dict[str, Any]]:
                 "title": item.get("title"),
                 "written_by": item.get("written_by"),
                 "source_file": (item.get("source") or {}).get("name"),
+                "source_sha256": (item.get("source") or {}).get("sha256"),
                 "update_draft_may_change_it": item.get("resource_type") in DRAFTED,
-                "open_in_workspace": ws.page(str(item.get("target") or "/workspace/my-work")),
+                "open_in_workspace": ws.record_page(
+                    str(item.get("target") or "/workspace/my-work"), item.get("project_id")
+                ),
             }
         )
     return rows[:LIST_LIMIT]
@@ -1274,25 +1315,47 @@ def _draft_body(kind: str, args: dict[str, Any]) -> dict[str, Any]:
     return {**body, "source": source} if source else body
 
 
+def _could_add(kind: str, items: list[dict[str, Any]]) -> dict[str, str]:
+    """What the drafts just sent leave out. It is said in the result because an app may still
+    show the agent an older list of tools, without these fields."""
+    missing = []
+    if kind == "incidents" and any(
+        not (item.get("occurred_at") or item.get("occurred_on")) for item in items
+    ):
+        missing.append("happened_at (a time with a timezone, or only the day, as 2026-03-04)")
+    if any("source" not in item for item in items):
+        missing.append("source_file (relative to the project) with source_sha256")
+    if not missing:
+        return {}
+    return {
+        "you_can_still_add": f"With update_draft, only if you know it: {'; '.join(missing)}. "
+        "The draft tools take the same fields, even if your list of tools does not show them."
+    }
+
+
 def _draft_batch(ws: Workspace, kind: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     body = {"project_id": ws.project_id, "items": items}
     answer = ws.call("POST", f"/agent-drafts/{kind}/batch", body)
     rows = []
-    for row in answer["items"]:
+    created = []
+    for item, row in zip(items, answer["items"], strict=True):
         shown = {"title": row["title"], "result": row["result"].replace("_", " ")}
         if row["result"] == "created":
-            shown = _link(ws, kind, {"id": row["id"], **shown})
+            created.append(item)
+            # Saved together with the record, so a created one has its source file too.
+            source = _sent_source(item["source"]) if "source" in item else {}
+            shown = _link(ws, kind, {"id": row["id"], **shown, **source})
         elif row["result"] == "held_back":
             shown["may_be_the_same_as"] = [
-                _link(
-                    ws,
-                    kind,
-                    {
-                        "id": match["id"],
-                        "title": match["title"],
-                        "because": match["because"].replace("_", " "),
-                    },
-                )
+                {
+                    "id": match["id"],
+                    "title": match["title"],
+                    "because": match["because"].replace("_", " "),
+                    # It may be in another project, so the link names none.
+                    "open_in_workspace": ws.record_page(
+                        KINDS[kind]["page"].format(id=match["id"]), None
+                    ),
+                }
                 for match in row["duplicates"]
             ]
         else:
@@ -1301,17 +1364,20 @@ def _draft_batch(ws: Workspace, kind: str, items: list[dict[str, Any]]) -> dict[
     return {
         "counts": {key: answer[key] for key in ("created", "held_back", "refused")},
         "items": rows,
+        **_could_add(kind, created),
     }
 
 
 def _draft_one(kind: str, args: dict[str, Any], saved: str) -> Any:
     body = _draft_body(kind, args)
-    [row] = _draft_batch(_ws(args), kind, [body])["items"]
+    answer = _draft_batch(_ws(args), kind, [body])
+    [row] = answer.pop("items")
+    answer.pop("counts")
     if row["result"] == "refused":
         raise CliError(row["reason"])
     if row["result"] == "held back":
         return {**row, "saved": False, "next": HELD_BACK}
-    return {**row, "saved": True, "result": saved}
+    return {**row, "saved": True, "result": saved, **answer}
 
 
 def draft_asset(args: dict[str, Any]) -> Any:
@@ -1459,13 +1525,14 @@ def _document_page(
     ws: Workspace, document: dict[str, Any], pages: dict[str, str] | None = None
 ) -> str:
     """Where the workspace opens one document: its template's page, or the library."""
+    project = document.get("project_id") or ws.project_id
     slug = (_document_pages(ws) if pages is None else pages).get(
         str(document.get("document_type", ""))
     )
     if not slug:
-        return ws.page("/workspace/documents")
+        return ws.record_page("/workspace/documents", project)
     ident = quote(str(document.get("id", "")), safe="")
-    return ws.page(f"/workspace/documents/{quote(slug, safe='')}?document={ident}")
+    return ws.record_page(f"/workspace/documents/{quote(slug, safe='')}?document={ident}", project)
 
 
 def draft_vendor(args: dict[str, Any]) -> Any:
@@ -1642,7 +1709,8 @@ TOOLS = [
         "get_record",
         "Read a record",
         "Read one record with its details and the open_in_workspace link a person uses to act "
-        "on it.",
+        "on it. A record an agent drafted also gives the source_file and source_sha256 stored "
+        "with it.",
         _schema({"kind": KIND, "id": _text("Record ID")}, ("kind", "id")),
         get_record,
     ),

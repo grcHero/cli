@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -229,7 +230,8 @@ def test_links_open_the_public_workspace_not_the_internal_api(mcp) -> None:
     status, _, body = post(mcp, call(1, "list_projects", {}), bearer(token()))
     assert status == 200 and body["result"]["isError"] is False
     text = body["result"]["content"][0]["text"]
-    assert f"{APP}/workspace/projects?project=" in text
+    # The link names the workspace, so it opens there whatever the browser had open last.
+    assert re.search(rf"{APP}/workspace/projects\?organization=[0-9a-f-]{{36}}&project=", text)
     assert "127.0.0.1" not in text.split("open_in_workspace", 1)[1]
 
 
@@ -238,7 +240,7 @@ def test_documents_open_on_their_template_and_diagram_lists_stay_small(mcp) -> N
     status, _, body = post(mcp, listing, bearer(token()))
     text = body["result"]["content"][0]["text"]
     assert status == 200 and f"{APP}/workspace/documents/procedure?document=d1" in text
-    assert f'"open_in_workspace": "{APP}/workspace/documents"' in text
+    assert f'"open_in_workspace": "{APP}/workspace/documents?organization=' in text
     diagrams = call(2, "list_records", {"kind": "diagrams", "project": "none"})
     status, _, body = post(mcp, diagrams, bearer(token()))
     text = body["result"]["content"][0]["text"]

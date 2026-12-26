@@ -204,6 +204,11 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 return respond(self, 200, STATE.get("diagram_proposals", []))
             if path == "/api/v1/diagrams":
                 return respond(self, 200, [{"id": "g1", "name": "Live", "preview_nodes": []}])
+            if path.endswith("/origin"):
+                if STATE.get("origin_status"):
+                    refusal = {"error": {"code": "x", "message": "Not allowed."}}
+                    return respond(self, STATE["origin_status"], refusal)
+                return respond(self, 200, STATE.get("origin"))
             if path == "/api/v1/agent-drafts":
                 drafts = [
                     {
@@ -212,6 +217,12 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                         "project_id": PROJECT,
                         "written_by": "Claude",
                         "target": f"/workspace/findings?finding={FINDING}",
+                    },
+                    {
+                        "kind": "Asset",
+                        "title": "In no project",
+                        "project_id": None,
+                        "target": "/workspace/inventory",
                     },
                     {"kind": "Risk", "title": "Elsewhere", "project_id": "other", "target": "/x"},
                 ]
@@ -466,7 +477,9 @@ def test_records_are_returned_as_marked_data_and_name_the_app(workspace) -> None
     )
     assert replies[1]["result"]["isError"] is False
     listed = data(replies[1]["result"])
-    assert listed[0]["open_in_workspace"].endswith(f"/workspace/findings?finding={FINDING}")
+    assert listed[0]["open_in_workspace"].endswith(
+        f"/workspace/findings?finding={FINDING}&organization={ORG}"
+    )
     request = SEEN[0]
     assert request["client"] == f"grchero-mcp/{__version__}"
     assert request["agent"] == "Claude Desktop"
@@ -652,7 +665,11 @@ def test_the_checklist_is_read_and_an_update_is_only_ever_proposed(workspace) ->
     assert waiting["checklist_proposals"][0]["action"] == ACTION
     assert "action=access.mfa" in waiting["checklist_proposals"][0]["open_in_workspace"]
     # Records an agent created and nobody checked, in this project only, each with its link.
-    assert [row["title"] for row in waiting["records_not_checked"]] == ["Admin panel without MFA"]
+    here, nowhere = waiting["records_not_checked"]
+    assert (here["title"], nowhere["title"]) == ("Admin panel without MFA", "In no project")
+    assert here["open_in_workspace"].endswith(f"&organization={ORG}&project={PROJECT}")
+    # A record in no project is not opened in the one this session uses: it would not be found.
+    assert nowhere["open_in_workspace"].endswith(f"/workspace/inventory?organization={ORG}")
     assert f"finding={FINDING}" in waiting["records_not_checked"][0]["open_in_workspace"]
     assert "not an action key" in replies[5]["result"]["content"][0]["text"]
     assert "Name a project" in replies[6]["result"]["content"][0]["text"]
@@ -789,7 +806,9 @@ def test_the_agent_answers_the_project_questions_and_a_person_uses_them(workspac
     assert "propose_project_answers" in asked["how_to_answer"]
     saved = data(replies[2]["result"])
     assert saved["written_by"] and "does not change" in saved["result"]
-    assert saved["open_in_workspace"].endswith(f"view=checklist&project={PROJECT}")
+    assert saved["open_in_workspace"].endswith(
+        f"view=checklist&organization={ORG}&project={PROJECT}"
+    )
     sent = next(r for r in SEEN if r["path"].endswith("/profile-proposals"))
     assert sent["method"] == "POST" and set(sent["body"]) == {"answers", "reasons", "note"}
     # The profile itself is never set from here.
@@ -1047,7 +1066,7 @@ def test_links_open_the_exact_item_and_documents_can_be_cited(workspace) -> None
         call(5, "project_status", {"project": PROJECT}),
     )
     assert data(replies[1]["result"])["open_in_workspace"].endswith(
-        f"/workspace/architecture?draft=d1&project={PROJECT}"
+        f"/workspace/architecture?draft=d1&organization={ORG}&project={PROJECT}"
     )
     assert (
         f"/workspace/documents/access-policy?document={DOC}"
@@ -1143,7 +1162,15 @@ def test_a_folder_of_incidents_is_drafted_in_one_call(workspace) -> None:
     answer = data(reply["result"])
     assert answer["counts"] == {"created": 1, "held_back": 1, "refused": 1}
     created, held, refused = answer["items"]
-    assert "incident=n1" in created["open_in_workspace"]
+    assert (created["source_file"], created["source_sha256"]) == ("docs/incidents/1.md", "ab" * 32)
+    # The one that was saved left nothing out.
+    assert "you_can_still_add" not in answer
+    assert created["open_in_workspace"].endswith(
+        f"incident=n1&organization={ORG}&project={PROJECT}"
+    )
+    # The likely duplicate may be in another project, so its link names only the workspace.
+    [like] = held["may_be_the_same_as"]
+    assert like["open_in_workspace"].endswith(f"incident={FINDING}&organization={ORG}")
     assert held["may_be_the_same_as"][0]["because"] == "same name" and "id" not in held
     assert refused["reason"] == "That asset was not found."
     assert "not_a_duplicate" in answer["next"]
@@ -1219,6 +1246,44 @@ def test_an_agent_corrects_its_own_draft(workspace) -> None:
     }
     assert "has no severity" in wrong["result"]["content"][0]["text"]
     assert "Say what to change" in empty["result"]["content"][0]["text"]
+
+
+def test_a_draft_says_what_can_still_be_added(workspace) -> None:
+    """An app may still show the agent an older list of tools, without these fields."""
+    dated = {"title": "Port scan", "severity": "low", "happened_at": "2026-03-04"}
+    asset = {"name": "Login API", "type": "software"}
+    replies = session(
+        False,
+        initialize(),
+        call(2, "draft_incident", {"title": "Port scan", "severity": "low"}),
+        call(3, "draft_incident", {**dated, "source_file": "docs/7.md"}),
+        call(4, "draft_asset", asset),
+    )
+    bare, full, asset_draft = (data(reply["result"]) for reply in replies[1:])
+    for words in ("happened_at", "only the day", "source_file"):
+        assert words in bare["you_can_still_add"]
+    assert "you_can_still_add" not in full
+    assert "happened_at" not in asset_draft["you_can_still_add"]
+
+
+def test_reading_a_record_gives_the_stored_source_file(workspace) -> None:
+    read = {"kind": "findings", "id": FINDING}
+
+    def fields() -> dict:
+        [_, reply] = session(False, initialize(), call(2, "get_record", read))
+        record = data(reply["result"])
+        assert not reply["result"]["isError"] and record["open_in_workspace"]
+        return {key: value for key, value in record.items() if key.startswith("source_")}
+
+    # A person wrote it: nothing to say.
+    assert fields() == {}
+    STATE["origin"] = {"written_by": "Claude", "source": {"name": "a.md", "sha256": "ab" * 32}}
+    assert fields() == {"source_file": "a.md", "source_sha256": "ab" * 32}
+    STATE["origin"] = {"written_by": "Claude", "source": None}
+    assert fields() == {"source_file": None, "source_sha256": None}
+    # A refusal never looks like nothing was stored.
+    STATE["origin_status"] = 403
+    assert "Could not be read" in fields()["source_file"]
 
 
 def test_other_drafts_name_their_source_file_and_are_kept_without_it(workspace) -> None:

@@ -118,11 +118,22 @@ class Workspace:
         return self.call("GET", path, **query)
 
     def page(self, path: str) -> str:
-        """A workspace page, keeping the project so the browser opens in the same place."""
-        url = f"{self.credentials.workspace_url}{path}"
-        if self.project_id:
-            url += ("&" if "?" in url else "?") + urlencode({"project": self.project_id})
-        return url
+        """A workspace page in this session's project."""
+        return workspace_page(self.credentials, path, self.project_id)
+
+    def record_page(self, path: str, project: Any) -> str:
+        """A record's page in the record's own project, or in none when that is not known. This
+        session's project would open the wrong one."""
+        return workspace_page(self.credentials, path, str(project or "") or None)
+
+
+def workspace_page(credentials: Credentials, path: str, project: str | None = None) -> str:
+    """A link that opens the same place whatever the browser had open last: it names the
+    workspace, not only the project."""
+    query = {"organization": credentials.organization_id, "project": project}
+    named = urlencode({key: value for key, value in query.items() if value})
+    url = f"{credentials.workspace_url}{path}"
+    return f"{url}{'&' if '?' in url else '?'}{named}" if named else url
 
 
 def organizations(credentials: Credentials) -> list[dict[str, Any]]:

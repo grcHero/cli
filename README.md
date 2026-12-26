@@ -312,7 +312,10 @@ only.
     withdrawn. It is the only thing an agent can remove.
   - Drafts of records and documents take `source_file` and `source_sha256`: the name of the file a record
     comes from and its fingerprint. Only those are sent, never the file, and grcHero shows them
-    as stated by the agent.
+    as stated by the agent. `get_record` returns both as stored, so the agent can compare them with
+    what it sent.
+  - A draft's result says what can still be added (when it happened, the source file), so an app
+    that loaded its tools before these fields existed can use them too.
   - `draft_questionnaire_answer` saves an answer marked AI-assisted. grcHero refuses it over
     an answer a person wrote, and while the questionnaire is with a reviewer or was accepted.
 - **No decisions.** There is no tool to accept, approve, review, close, publish or

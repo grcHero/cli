@@ -14,6 +14,7 @@ from uuid import UUID
 
 from .auth import Credentials, _request, _upload, load_credentials, workspace_label
 from .scope import CliError
+from .workspace import workspace_page
 
 
 def _api(credentials: Credentials, path: str) -> Any:
@@ -147,5 +148,4 @@ def add_evidence(
             organization_id=credentials.organization_id,
             method="POST",
         )
-    workspace = f"{credentials.workspace_url}/workspace/evidence"
-    return f"{workspace}?project={project}" if project else workspace
+    return workspace_page(credentials, "/workspace/evidence", project)
