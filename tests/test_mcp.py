@@ -137,7 +137,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                         "implemented_count": 1,
                         "reviewed_count": 0,
                     },
-                    "profile": {"answers": {"forms": ["api"]}},
+                    "profile": {"answers": {"forms": ["api"]}, **STATE.get("guidance", {})},
                     "profile_proposal": STATE.get("profile_proposal"),
                 }
                 return respond(self, 200, detail)
@@ -684,6 +684,32 @@ def test_the_checklist_is_read_and_an_update_is_only_ever_proposed(workspace) ->
     assert f"finding={FINDING}" in waiting["records_not_checked"][0]["open_in_workspace"]
     assert "not an action key" in replies[5]["result"]["content"][0]["text"]
     assert "Name a project" in replies[6]["result"]["content"][0]["text"]
+
+
+def test_newer_guidance_is_named_for_the_person_and_never_used_by_the_agent(workspace) -> None:
+    def notes() -> list[list[str]]:
+        replies = session(
+            False,
+            initialize(),
+            call(2, "list_checklist", {"project": PROJECT}),
+            call(3, "project_status", {"project": PROJECT}),
+        )
+        # The list keeps its shape, with or without a note.
+        assert isinstance(data(replies[1]["result"]), list)
+        return [[part["text"] for part in r["result"]["content"][1:]] for r in replies[1:]]
+
+    assert notes() == [[], []]
+    title = "Have the security tested regularly"
+    STATE["guidance"] = {"catalog_update_available": True, "catalog_update_adds": [title]}
+    for [note] in notes():
+        assert f"It adds: {title}." in note and "Do not propose these yourself" in note
+        assert "Review changes" in note and f"/workspace/projects?organization={ORG}" in note
+    # Newer wording alone adds nothing to name, and a long list is cut.
+    STATE["guidance"] = {"catalog_update_available": True}
+    assert "It adds" not in notes()[0][0]
+    STATE["guidance"]["catalog_update_adds"] = [f"Action <{n}>" for n in range(12)]
+    assert "Action 9; and 2 more." in notes()[0][0] and "<" not in notes()[0][0]
+    assert not [r for r in SEEN if r["method"] != "GET"]
 
 
 def test_an_agent_reads_what_is_missing_and_how_its_proposals_were_answered(workspace) -> None:

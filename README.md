@@ -253,6 +253,9 @@ only.
   were answered), `past_proposals` (checklist proposals a person accepted or dismissed, with
   the note they left for the agent), `waiting_for_a_person` (answers, proposals, diagrams and
   records an agent created that nobody has checked, each with its link), `document_templates` and `questionnaire_questions`.
+  When grcHero has newer guidance for a project, `list_checklist` and `project_status` end with a
+  note that says which actions it adds. A person reviews and uses it in the workspace; an agent
+  cannot.
 - **Draft tools:** every one leaves a draft for a person.
   - `propose_project_answers` answers a project's questions from what the agent sees in the
     code, with a reason for each. The answers wait: a person checks or changes them on "Check

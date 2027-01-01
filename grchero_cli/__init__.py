@@ -4,4 +4,4 @@ Source analysis stays on this machine; requests go only to grcHero and its sign-
 and there is no telemetry.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

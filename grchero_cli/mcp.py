@@ -465,11 +465,14 @@ def project_status(args: dict[str, Any]) -> Any:
         summary["checklist_applicable"] = checklist.get("applicable_count")
         summary["checklist_implemented"] = checklist.get("implemented_count")
         summary["checklist_reviewed"] = checklist.get("reviewed_count")
-    return {
-        **summary,
-        "next_steps": _next_steps(detail, listed),
-        "open_in_workspace": ws.page("/workspace/projects"),
-    }
+    return Noted(
+        {
+            **summary,
+            "next_steps": _next_steps(detail, listed),
+            "open_in_workspace": ws.page("/workspace/projects"),
+        },
+        _guidance_update(ws, detail),
+    )
 
 
 def _next_steps(detail: dict[str, Any], listed: dict[str, Any], after: str = "") -> list[str]:
@@ -625,8 +628,43 @@ def _action_path(ws: Workspace, action: str) -> str:
     return f"/projects/{_project(ws)}/checklist/{quote(action, safe='')}"
 
 
+@dataclass(frozen=True)
+class Noted:
+    """A tool's answer with a note in grcHero's own words, sent apart from workspace data."""
+
+    value: Any
+    note: str
+
+
+def _guidance_update(ws: Workspace, detail: dict[str, Any]) -> str:
+    """What to tell the person when the project's guidance has a newer version, or nothing.
+    Only a person switches a project to it, after seeing what changes."""
+    profile = detail.get("profile") if isinstance(detail.get("profile"), dict) else {}
+    if not profile.get("catalog_update_available"):
+        return ""
+    titles = [
+        " ".join(re.sub(r"[<>]", "", str(title)).split())[:120]
+        for title in profile.get("catalog_update_adds") or []
+    ]
+    more = len(titles) - 10
+    adds = (
+        f"It adds: {'; '.join(titles[:10])}{f'; and {more} more' if more > 0 else ''}. Do not "
+        "propose these yourself. "
+        if titles
+        else ""
+    )
+    return (
+        f"grcHero has newer guidance for this project's checklist. {adds}Tell the person: open "
+        f"{ws.page('/workspace/projects')}, press Review changes and then Use this checklist. "
+        "Saved progress stays, and only a person can do this."
+    )
+
+
 def _checklist(ws: Workspace) -> list[dict[str, Any]]:
-    detail = ws.get(f"/projects/{_project(ws)}")
+    return _checklist_items(ws.get(f"/projects/{_project(ws)}"))
+
+
+def _checklist_items(detail: Any) -> list[dict[str, Any]]:
     checklist = detail.get("checklist") if isinstance(detail, dict) else None
     if not isinstance(checklist, dict):
         raise CliError(
@@ -693,8 +731,9 @@ def _action_page(ws: Workspace, action: str) -> str:
 
 def list_checklist(args: dict[str, Any]) -> Any:
     ws = _ws(args)
+    detail = ws.get(f"/projects/{_project(ws)}")
     rows = []
-    for item in _checklist(ws):
+    for item in _checklist_items(detail):
         done = item.get("status") in ("implemented", "not_applicable")
         if args.get("open_only") and done:
             continue
@@ -711,7 +750,7 @@ def list_checklist(args: dict[str, Any]) -> Any:
                 "your_proposal_waiting": item.get("proposal") is not None,
             }
         )
-    return rows
+    return Noted(rows, _guidance_update(ws, detail))
 
 
 ACTION_FIELDS = (
@@ -2057,7 +2096,8 @@ TOOLS = [
         "list_checklist",
         "List a project's checklist",
         "The actions on a project's checklist with their status, linked evidence, whether "
-        "someone reviewed them and whether a proposal of yours is waiting.",
+        "someone reviewed them and whether a proposal of yours is waiting. A note after the list "
+        "says when grcHero has newer guidance for the project and which actions it adds.",
         _schema(
             {
                 "project": PROJECT,
@@ -2235,8 +2275,8 @@ TOOLS = [
         "Propose a missing checklist action",
         "Propose an action the project's checklist is missing, for example a safeguard the "
         "code needs that no listed action covers. Read list_checklist first and never repeat an "
-        "action that is there. Nothing changes: a person adds it to the checklist or dismisses "
-        "it in the workspace.",
+        "action that is there or that its note says newer guidance adds. Nothing changes: a "
+        "person adds it to the checklist or dismisses it in the workspace.",
         _schema(
             {
                 "title": _text("A short name for the action", minLength=1, maxLength=200),
@@ -2939,12 +2979,15 @@ class Server:
             return _failure(f"{cause}{HINTS.get(code, '')}")
         except (KeyError, TypeError, ValueError, AttributeError):
             return _failure("grcHero returned an unexpected response for this tool.")
+        about = ""
+        if isinstance(value, Noted):
+            value, about = value.value, value.note
         text = render(value, WHOLE.get(tool.name, ()))
         content = [{"type": "text", "text": text}]
-        note = updates.notice()
-        if note:
-            # Apart from the data block, so it reads as grcHero's own words.
-            content.append({"type": "text", "text": note})
+        for note in (about, updates.notice()):
+            if note:
+                # Apart from the data block, so it reads as grcHero's own words.
+                content.append({"type": "text", "text": note})
         return {"content": content, "isError": False}
 
 
