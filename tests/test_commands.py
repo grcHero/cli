@@ -501,6 +501,7 @@ def test_every_area_is_in_the_help(capsys) -> None:
         "document",
         "document-review",
         "questionnaire",
+        "audit",
         "assessment",
         "access-review",
         "incident",

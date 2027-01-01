@@ -226,6 +226,16 @@ def finding_create(args: argparse.Namespace) -> Output:
         "project_id": ws.project_id,
         "affected_asset_id": as_id(args.asset, "--asset") if args.asset else None,
     }
+    extra = {
+        "assessment_id": as_id(args.audit, "--audit") if args.audit else None,
+        "reference": args.reference,
+        "auditor_severity": args.auditor_severity,
+        "severity_reason": args.severity_reason,
+        "found_on": as_day(args.found, "--found"),
+        "due_date": as_day(args.due, "--due"),
+    }
+    # Sent only when given, so a grcHero from before audits still takes the rest.
+    body |= {key: value for key, value in extra.items() if value is not None}
     item = ws.call("POST", "/findings", body)
     return done(item, "Finding recorded.", FINDING_FIELDS, _finding_link(ws, item))
 
@@ -660,6 +670,16 @@ WORKSPACE: list[Command] = [
             ),
             Arg("--description", "What was found"),
             Arg("--asset", "Affected asset ID"),
+            Arg("--audit", "ID of the audit it comes from"),
+            Arg("--reference", "Its number in the report"),
+            Arg(
+                "--auditor-severity",
+                "The auditor's own rating",
+                choices=("informational", "low", "medium", "high", "critical"),
+            ),
+            Arg("--severity-reason", "Why your severity differs from the auditor's"),
+            Arg("--found", "Day it was found, YYYY-MM-DD"),
+            Arg("--due", "Due date, YYYY-MM-DD"),
         ),
         'grchero finding create --title "Admin panel without MFA" --severity high',
     ),

@@ -126,7 +126,7 @@ command and `grchero COMMAND --help` its options.
 | `document`         | `list`, `view`, `versions`                                                                       |
 | `document-review`  | `list`, `view`, `decide`, `publish`                                                              |
 | `questionnaire`    | `list`, `questions`                                                                              |
-| `assessment`       | `list`, `findings`                                                                               |
+| `audit`            | `list`, `create`, `findings`, `summary` (`assessment` is the earlier name)                       |
 | `access-review`    | `list`, `view`, `start`, `decide`, `complete`                                                    |
 | `incident`         | `list`, `view`, `create`, `investigate`, `contain`, `resolve`, `reopen`, `note`, `decide`        |
 | `continuity`       | `list`, `create`, `exercises`, `exercise`                                                        |
@@ -284,24 +284,32 @@ only.
     may review a finding (never its owner), so the agent asks you which one to name.
   - `add_evidence_file` stores a file the agent read itself (a screenshot, PDF, log or export,
     up to 5 MB) as evidence marked not reviewed. The agent sends the contents; the tool never
-    opens a path. Only the workspace's evidence types are taken, never source code, grcHero
+    opens a path. `restricted` keeps a file, such as a penetration test report, to the person
+    until they name others. Only the workspace's evidence types are taken, never source code, grcHero
     scans the file for malware, and text that looks like a key or token is refused.
   - `save_agent_report` stores a report as a Markdown evidence file marked not reviewed, and
     `add_evidence_link` records an address (grcHero never opens it). `link_evidence` links
     evidence to a control.
   - `propose_diagram` hands over a Mermaid flowchart. It becomes a diagram only when a person
     opens it in the editor, where it is marked "AI draft, not reviewed".
-  - `draft_finding`, `draft_risk`, `draft_asset`, `draft_control`, `draft_vendor`,
+  - `draft_audit` records an audit someone ran, internal or external (a penetration test, a
+    compliance audit, a code review), with what it covers, who did it, the days and the stored
+    report. `draft_finding` records one finding with the auditor's number and rating beside your
+    own severity, the day it was found, affected assets, related incidents and risks, evidence
+    and a suggested owner. A person completes the audit.
+  - `report_retest` reports what the auditor said after testing a fix again. It waits until a
+    person records it; the finding does not change before that.
+  - `draft_risk`, `draft_asset`, `draft_control`, `draft_vendor`,
     `draft_change_record`, `draft_exception` and `draft_document` (from a guided template).
     grcHero marks each as written by an agent until a person checks it.
   - `draft_incident` records something observed as a detected incident, with when it happened,
     the assets it affects, related incidents and evidence. A person triages it and leads the
     response; the tool cannot progress or close it.
-  - `draft_records` drafts up to 25 assets or incidents in one call, for example from a folder
-    of files, and answers for each one. A likely duplicate (the same name, the same source file or,
-    for incidents, the same incident number in the title) is held back rather than saved, so the agent can compare first; `draft_asset` and
-    `draft_incident` do the same.
-  - `update_draft` corrects or adds to an asset or incident an agent drafted for the same
+  - `draft_records` drafts up to 25 assets, incidents, audits or findings in one call, for example
+    every finding in an audit report, and answers for each one. A likely duplicate (the same name, the same source file or,
+    for incidents, the same incident number in the title) is held back rather than saved, so the agent can compare first; the single draft tools do the same. A finding is
+    also compared by its number in the same audit, and an audit by its report.
+  - `update_draft` corrects or adds to an asset, incident, audit or finding an agent drafted for the same
     person, only while nobody has checked or changed it and, for an incident, before the
     response starts. It can also name the draft's source file, once. Every change is in the
     audit log, and an incident's activity shows what changed.
@@ -309,7 +317,8 @@ only.
     not known.
   - `withdraw_evidence` takes back a file, report or link an agent added for the same person by
     mistake, only while nobody has checked it and nothing uses it. The history keeps that it was
-    withdrawn. It is the only thing an agent can remove.
+    withdrawn. `withdraw_finding` does the same for a finding an agent drafted, while nobody has
+    checked or changed it. They are the only things an agent can remove.
   - Drafts of records and documents take `source_file` and `source_sha256`: the name of the file a record
     comes from and its fingerprint. Only those are sent, never the file, and grcHero shows them
     as stated by the agent. `get_record` returns both as stored, so the agent can compare them with

@@ -34,11 +34,11 @@ secret grcHero returns. Review decisions answer the newest submission.
 to stderr), names itself `grchero-mcp/VERSION` with the app's name (from the handshake, or from
 each request in MCP 2026-07-28), and never waits for a browser confirmation. No tool decides,
 administers, reads a local file or takes an address to send data to, and none deletes except
-`withdraw_evidence`, which takes back only unchecked, unused evidence an agent added for the same
-person (grcHero enforces that). Every draft tool
+`withdraw_evidence` and `withdraw_finding`, which take back only unchecked, unused evidence and
+unchecked, unchanged findings an agent added for the same person (grcHero enforces that). Every draft tool
 leaves something a person must accept: a checklist action is only ever proposed
 (`POST .../proposals`), a diagram only proposed (`POST /diagram-proposals`), and records are
-created as drafts or open. `update_draft` changes only an asset or incident an agent drafted for
+created as drafts or open. `update_draft` changes only an asset, incident, audit or finding an agent drafted for
 the same person and nobody has checked; grcHero enforces that, so never work around a refusal.
 A source file is a name and a fingerprint the agent states, never a path outside the project and
 never the file. Every request a tool sends must be listed in grcHero's

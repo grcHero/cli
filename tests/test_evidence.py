@@ -175,3 +175,16 @@ def test_refuses_folders_ambiguous_controls_and_unconfirmed_uploads(
     assert main.main(["evidence", "add", str(report)]) == 2
     assert "Confirmation needed" in capsys.readouterr().err
     assert STATE["uploads"] == [] and STATE["links"] == []
+
+
+def test_a_restricted_file_says_so_and_is_never_left_open_silently(
+    workspace, tmp_path: Path, capsys
+) -> None:
+    report = tmp_path / "report.csv"
+    report.write_text("finding,severity\nlogin,high\n")
+    # This stand-in ignores the request, as a grcHero from before restricted files would.
+    assert main.main(["evidence", "add", str(report), "--restricted", "--yes"]) != 0
+    out = capsys.readouterr()
+    assert "only you" in out.out and "not restricted" in out.out + out.err
+    [upload] = STATE["uploads"]
+    assert upload["query"]["restricted"] == ["true"]

@@ -56,6 +56,7 @@ def add_evidence(
     project: str | None,
     note: str,
     expires: str | None,
+    restricted: bool = False,
     assume_yes: bool,
     stdin_is_terminal: bool,
 ) -> str:
@@ -108,6 +109,7 @@ def add_evidence(
                 f"  Name:      {title}",
                 f"  Project:   {project or 'none'}",
                 f"  Control:   {target['code'] + ' ' + target['title'] if target else 'none'}",
+                *(["  Opened by: only you, until you name others"] if restricted else []),
                 "",
                 f"Already in grcHero as {existing.get('name')!r}; it will not be uploaded again."
                 if existing
@@ -130,11 +132,18 @@ def add_evidence(
             params["project_id"] = project
         if expires:
             params["expires_on"] = expires
+        if restricted:
+            params["restricted"] = "true"
         record = _upload(
             f"{credentials.api_url}/api/v1/evidence/files?{urlencode(params, quote_via=quote)}",
             path,
             token=credentials.access_token,
             organization_id=credentials.organization_id,
+        )
+    if restricted and not record.get("restricted"):
+        raise CliError(
+            "The file is in grcHero but is not restricted: everyone who reads evidence can open "
+            "it. Choose who can open it on the Evidence page."
         )
     if target:
         _request(

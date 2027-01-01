@@ -1,5 +1,5 @@
 """Assurance commands: controls, frameworks, vendors and their reviews, evidence requests,
-documents and their reviews, questionnaires, assessments and access reviews.
+documents and their reviews, questionnaires, audits and access reviews.
 
 Reviews are decided by people: every decision here waits for the person's browser
 confirmation and answers the newest submission, so an older one is never accepted by mistake.
@@ -364,7 +364,7 @@ def _publication(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-# Questionnaires and assessments
+# Questionnaires and audits
 
 
 def questionnaire_list(args: argparse.Namespace) -> Output:
@@ -386,18 +386,79 @@ def questionnaire_questions(args: argparse.Namespace) -> Output:
     return listing(items, columns, "This questionnaire has no questions.")
 
 
-def assessment_list(args: argparse.Namespace) -> Output:
+AUDIT_TYPES = (
+    "control_review",
+    "penetration_test",
+    "vulnerability_scan",
+    "code_review",
+    "configuration_review",
+    "compliance_audit",
+    "process_audit",
+    "other",
+)
+
+
+def audit_list(args: argparse.Namespace) -> Output:
     ws = workspace(args)
-    columns = [("name", "Assessment"), ("status", "Status"), ("due_date", "Due"), ("id", "ID")]
+    columns = [
+        ("name", "Audit"),
+        ("party", "By"),
+        ("kind", "Type"),
+        ("status", "Status"),
+        ("ends_on", "Ended"),
+        ("id", "ID"),
+    ]
     items = items_of(ws.get("/assessments", project_id=ws.project_id))
-    return listing(items, columns, "No assessments yet.")
+    return listing(items, columns, "No audits yet.")
 
 
-def assessment_findings(args: argparse.Namespace) -> Output:
+def audit_create(args: argparse.Namespace) -> Output:
+    ws = workspace(args)
+    body = {
+        "name": args.name,
+        "party": "external" if args.external else "internal",
+        "kind": args.type,
+        "scope": args.scope or "",
+        "auditor": args.auditor or "",
+        "reference": args.reference or "",
+        "starts_on": as_day(args.started, "--started"),
+        "ends_on": as_day(args.ended, "--ended"),
+        "report_evidence_id": as_id(args.report, "--report") if args.report else None,
+        "status": "in_progress",
+        "project_id": ws.project_id,
+    }
+    item = ws.call("POST", "/assessments", body)
+    fields = [("name", "Audit"), ("party", "By"), ("status", "Status"), ("id", "ID")]
+    page = f"/workspace/assessments?assessment={item.get('id')}"
+    return done(item, "Audit recorded.", fields, ws.record_page(page, item.get("project_id")))
+
+
+def audit_summary(args: argparse.Namespace) -> Output:
+    ws = workspace(args)
+    summary = ws.get(f"/assessments/{as_id(args.id)}/summary")
+    columns = [
+        ("severity", "Severity"),
+        ("found", "Found"),
+        ("open", "Open"),
+        ("waiting_for_retest", "Waiting for retest"),
+        ("fixed", "Fixed"),
+        ("set_aside", "Set aside"),
+    ]
+    rows = [*items_of(summary.get("severities")), summary.get("total") or {}]
+    return Output(summary, table(rows, columns, "This audit has no findings."))
+
+
+def audit_findings(args: argparse.Namespace) -> Output:
     ws = workspace(args)
     items = items_of(ws.get(f"/assessments/{as_id(args.id)}/findings"))
-    columns = [("title", "Finding"), ("severity", "Severity"), ("status", "Status"), ("id", "ID")]
-    return listing(items, columns, "This assessment has no findings.")
+    columns = [
+        ("reference", "Number"),
+        ("title", "Finding"),
+        ("severity", "Severity"),
+        ("status", "Status"),
+        ("id", "ID"),
+    ]
+    return listing(items, columns, "This audit has no findings.")
 
 
 # Access reviews
@@ -725,13 +786,52 @@ COMMANDS: list[Command] = [
         (ID,),
         project=False,
     ),
-    Command("assessment", "list", "List assessments", "read", assessment_list),
+    Command("audit", "list", "List audits, internal and external", "read", audit_list),
+    Command(
+        "audit",
+        "create",
+        "Record an audit someone ran",
+        "write",
+        audit_create,
+        (
+            Arg("--name", "Audit name", required=True),
+            Arg("--type", "What kind of audit it was", required=True, choices=AUDIT_TYPES),
+            Arg("--external", "An outside firm or person did it (default: your team)", flag=True),
+            Arg("--scope", "What it covers"),
+            Arg("--auditor", "Who carried it out"),
+            Arg("--started", "First day, YYYY-MM-DD"),
+            Arg("--ended", "Last day, YYYY-MM-DD"),
+            Arg("--reference", "The report's own number"),
+            Arg("--report", "Evidence ID of the stored report"),
+        ),
+        'grchero audit create --name "Yearly penetration test" --type penetration_test --external',
+    ),
+    Command(
+        "audit",
+        "findings",
+        "List what an audit found",
+        "read",
+        audit_findings,
+        (ID,),
+        project=False,
+    ),
+    Command(
+        "audit",
+        "summary",
+        "Count an audit's findings by severity and where they stand",
+        "read",
+        audit_summary,
+        (ID,),
+        project=False,
+    ),
+    # The name before 2.0.0, kept so scripts go on working.
+    Command("assessment", "list", "Same as `audit list`", "read", audit_list),
     Command(
         "assessment",
         "findings",
-        "List an assessment's findings",
+        "Same as `audit findings`",
         "read",
-        assessment_findings,
+        audit_findings,
         (ID,),
         project=False,
     ),

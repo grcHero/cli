@@ -19,6 +19,7 @@ from grchero_cli import __version__, auth, mcp, mcp_http, updates
 ORG = "00000000-0000-4000-8000-000000000001"
 ME = "00000000-0000-4000-8000-0000000000b1"
 FINDING = "00000000-0000-4000-8000-0000000000f1"
+AUDIT = "0199a000-0000-7000-8000-0000000000aa"
 PROJECT = "00000000-0000-4000-8000-0000000000a1"
 EVIDENCE = "00000000-0000-4000-8000-0000000000e1"
 REVIEWER = "00000000-0000-4000-8000-0000000000b2"
@@ -209,6 +210,16 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                     refusal = {"error": {"code": "x", "message": "Not allowed."}}
                     return respond(self, STATE["origin_status"], refusal)
                 return respond(self, 200, STATE.get("origin"))
+            if path == "/api/v1/assessments":
+                return respond(self, 200, [{"id": AUDIT, "name": "Yearly test"}])
+            if path == f"/api/v1/assessments/{AUDIT}/summary":
+                return respond(self, 200, {"total": {"severity": "total", "found": 1}})
+            if path == f"/api/v1/assessments/{AUDIT}/findings":
+                found = {"id": FINDING, "title": "SQL injection", "status": "remediated"}
+                found |= {"effective_status": "waiting_for_retest", "description": "Long"}
+                return respond(self, 200, [found])
+            if path.endswith("/retests"):
+                return respond(self, 201, {"id": FINDING, "project_id": PROJECT})
             if path == "/api/v1/agent-drafts":
                 drafts = [
                     {
@@ -243,7 +254,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             if path == "/api/v1/evidence" and method == "POST":
                 return respond(self, 201, {**body, "id": EVIDENCE})
             if path.startswith("/api/v1/agent-drafts/") and path.endswith("/batch"):
-                name = "name" if "/assets/" in path else "title"
+                name = "title" if {"incidents", "findings"} & set(path.split("/")) else "name"
                 rows = []
                 for number, item in enumerate(body["items"], 1):
                     row = {"title": item[name], "id": None, "reason": "", "duplicates": []}
@@ -412,7 +423,7 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
     assert hello["serverInfo"] == {"name": "grchero", "title": "grcHero", "version": __version__}
     assert "never made here" in hello["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}
-    assert len(tools) == 37
+    assert len(tools) == 40
     assert tools["get_record"]["annotations"]["readOnlyHint"] is True
     assert tools["draft_finding"]["annotations"]["readOnlyHint"] is False
     # No tool decides or administers anything.
@@ -432,10 +443,10 @@ def test_the_handshake_and_the_tools_on_offer(workspace) -> None:
         )
     # The tool says how to draw boundaries, so a flat set of boxes is not the default.
     assert "subgraph" in tools["propose_diagram"]["description"]
-    # Only taking back its own evidence removes anything, nothing reaches outside grcHero, and
-    # every tool has a closed schema.
+    # Only taking back its own evidence or finding removes anything, nothing reaches outside
+    # grcHero, and every tool has a closed schema.
     for tool in tools.values():
-        removes = tool["name"] == "withdraw_evidence"
+        removes = tool["name"] in ("withdraw_evidence", "withdraw_finding")
         assert tool["annotations"]["destructiveHint"] is removes
         assert tool["annotations"]["openWorldHint"] is False
         assert tool["inputSchema"]["additionalProperties"] is False
@@ -607,7 +618,7 @@ def test_the_2026_protocol_needs_no_handshake(workspace) -> None:
     assert server == {"name": "grchero", "title": "grcHero", "version": __version__}
     listed = replies[1]["result"]
     assert (listed["resultType"], listed["cacheScope"]) == ("complete", "public")
-    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 37
+    assert listed["ttlMs"] > 0 and len(listed["tools"]) == 40
     # The same order every time, so an app can cache the list.
     assert [t["name"] for t in listed["tools"]] == [t.name for t in mcp.TOOLS]
     called = replies[2]["result"]
@@ -1455,3 +1466,116 @@ def test_an_agent_takes_back_its_own_evidence_unless_something_uses_it(workspace
         False, initialize(), call(2, "withdraw_evidence", {"evidence": EVIDENCE})
     )
     assert "Something uses this evidence" in refused["result"]["content"][0]["text"]
+
+
+def test_an_audit_and_every_finding_in_its_report_are_drafted(workspace) -> None:
+    audit = {
+        "name": "Yearly test",
+        "type": "penetration_test",
+        "party": "external",
+        "auditor": "Testers Ltd",
+        "ended_on": "2026-03-15",
+        "report": EVIDENCE,
+    }
+    finding = {"title": "SQL injection", "severity": "high", "auditor_severity": "critical"}
+    finding |= {"severity_reason": "Only staff reach it", "reference": "PT-01"}
+    finding |= {"related_risks": [ASSET], "affected_assets": [ASSET]}
+    drafts = {
+        "kind": "findings",
+        "audit": AUDIT,
+        "records": [finding, {**finding, "title": "Known"}],
+    }
+    replies = session(
+        False, initialize(), call(2, "draft_audit", audit), call(3, "draft_records", drafts)
+    )
+    saved, batch = (data(reply["result"]) for reply in replies[1:])
+    assert saved["saved"] and "/workspace/assessments?assessment=n1" in saved["open_in_workspace"]
+    # What a person still needs to complete the audit, and nothing it already has.
+    assert "scope" in saved["you_can_still_add"] and "auditor" not in saved["you_can_still_add"]
+    assert batch["counts"] == {"created": 1, "held_back": 1, "refused": 0}
+    first, second = [r for r in SEEN if r["path"].endswith("/batch")]
+    assert first["path"] == "/api/v1/agent-drafts/assessments/batch"
+    assert first["body"]["items"] == [
+        {
+            "name": "Yearly test",
+            "kind": "penetration_test",
+            "party": "external",
+            "auditor": "Testers Ltd",
+            "ends_on": "2026-03-15",
+            "report_evidence_id": EVIDENCE,
+        }
+    ]
+    assert second["path"] == "/api/v1/agent-drafts/findings/batch"
+    assert second["body"]["assessment_id"] == AUDIT
+    assert second["body"]["items"][0] == {
+        "title": "SQL injection",
+        "severity": "high",
+        "auditor_severity": "critical",
+        "severity_reason": "Only staff reach it",
+        "reference": "PT-01",
+        "asset_ids": [ASSET],
+        "risk_ids": [ASSET],
+    }
+
+
+def test_an_audit_is_never_guessed_and_belongs_beside_its_findings(workspace) -> None:
+    finding = {"title": "Open port", "severity": "low"}
+    for arguments, words in (
+        ({"kind": "findings", "records": [{**finding, "audit": AUDIT}]}, "beside `records`"),
+        ({"kind": "assets", "audit": AUDIT, "records": [{"name": "x", "type": "other"}]}, "Only f"),
+        ({"kind": "audits", "records": [{"name": "x", "type": "software"}]}, "type must be one of"),
+        ({"kind": "findings", "records": [{**finding, "found_on": "March"}]}, "wrong form"),
+        (
+            {"kind": "findings", "records": [{**finding, "suggested_owner": "Nobody"}]},
+            "Ask the person",
+        ),
+    ):
+        [_, reply] = session(False, initialize(), call(2, "draft_records", arguments))
+        text = reply["result"]["content"][0]["text"]
+        assert reply["result"]["isError"] and words in text, text
+    assert not [r for r in SEEN if r["method"] != "GET"]
+
+
+def test_an_agent_corrects_or_withdraws_its_own_finding(workspace) -> None:
+    change = {"kind": "findings", "id": FINDING, "reference": "PT-02", "related_risks": [ASSET]}
+    change |= {"audit": AUDIT, "remove_links": [EVIDENCE]}
+    [_, changed, wrong, gone] = session(
+        False,
+        initialize(),
+        call(2, "update_draft", change),
+        call(3, "update_draft", {"kind": "audits", "id": AUDIT, "severity": "low"}),
+        call(4, "withdraw_finding", {"finding": FINDING}),
+    )
+    assert "still a draft" in data(changed["result"])["result"]
+    assert "has no severity" in wrong["result"]["content"][0]["text"]
+    assert "Withdrawn" in data(gone["result"])["result"]
+    [sent] = [r for r in SEEN if r["method"] == "PATCH"]
+    assert sent["path"] == f"/api/v1/agent-drafts/findings/{FINDING}"
+    assert sent["body"] == {
+        "reference": "PT-02",
+        "assessment_id": AUDIT,
+        "add_risk_ids": [ASSET],
+        "remove_ids": [EVIDENCE],
+    }
+    assert f"/api/v1/agent-drafts/findings/{FINDING}/withdraw" in [r["path"] for r in SEEN]
+
+
+def test_a_retest_is_only_ever_reported(workspace) -> None:
+    retest = {"finding": FINDING, "result": "passed", "tested_on": "2026-04-01"}
+    retest |= {"tested_by": "Testers Ltd", "evidence": EVIDENCE}
+    [_, reply] = session(False, initialize(), call(2, "report_retest", retest))
+    assert "waiting for a person" in data(reply["result"])["result"]
+    [sent] = [r for r in SEEN if r["method"] == "POST"]
+    assert sent["path"] == f"/api/v1/findings/{FINDING}/retests"
+    assert sent["body"]["retested_by"] == "Testers Ltd" and sent["body"]["result"] == "passed"
+
+
+def test_an_audit_is_read_with_its_findings_under_either_name(workspace) -> None:
+    for kind in ("audits", "assessments"):
+        [_, reply] = session(
+            False, initialize(), call(2, "get_record", {"kind": kind, "id": AUDIT})
+        )
+        record = data(reply["result"])
+        assert record["counts"]["total"]["found"] == 1
+        [found] = record["findings"]
+        assert found["status"] == "waiting_for_retest" and "description" not in found

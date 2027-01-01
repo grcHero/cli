@@ -191,6 +191,11 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--project", metavar="UUID", help="Add it to a project")
     add.add_argument("--note", default="", help="Why this file supports the control")
     add.add_argument("--expires", metavar="YYYY-MM-DD", help="When the evidence goes stale")
+    add.add_argument(
+        "--restricted",
+        action="store_true",
+        help="Only you can open it until you name others, such as for a penetration test report",
+    )
     add.add_argument("--yes", action="store_true", help="Confirm without prompting")
     work = commands.add_parser("work", help="List the open work assigned to you")
     work.add_argument("--project", metavar="UUID", help="Only work in this project")
@@ -446,6 +451,7 @@ def run(args: argparse.Namespace) -> int:
             project=args.project,
             note=args.note,
             expires=args.expires,
+            restricted=args.restricted,
             assume_yes=args.yes,
             stdin_is_terminal=sys.stdin.isatty(),
         )
